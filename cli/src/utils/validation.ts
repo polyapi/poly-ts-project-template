@@ -6,6 +6,7 @@
 
 import type { TSchema } from '@sinclair/typebox';
 import { TypeCompiler } from '@sinclair/typebox/compiler';
+import type { FunctionFile } from '../types';
 import { describeJobIntervalProblem } from './jobInterval';
 import { chalk, createLogger, warningColor } from './logger';
 import {
@@ -231,18 +232,55 @@ export function validateWebhookArtifact(
  * Validate a function artifact (metadata)
  */
 export function validateFunctionArtifact(
-  data: unknown,
-  filePath?: string,
+  { metadata, tsFilePath, type }: FunctionFile,
   skipInvalid: boolean = false
 ): boolean {
-  const name = (data as any)?.name || 'unknown';
   return validateAndLog(
     FunctionArtifactSchema,
-    data,
-    name,
+    metadata,
+    metadata.name,
     'Function',
-    filePath,
-    skipInvalid
+    tsFilePath,
+    skipInvalid,
+    () => {
+      const { executionMode, continuousInvocation } = metadata;
+      const errors: ValidationError[] = [];
+      if (type === 'client') {
+        for (const [key, value] of Object.entries({
+          executionMode,
+          continuousInvocation,
+        })) {
+          if (value !== undefined) {
+            errors.push({ path: `/${key}`, message: `${key} is server-only.` });
+          }
+        }
+        return errors;
+      }
+      if (executionMode === 'request' && continuousInvocation === true) {
+        errors.push({
+          path: '/continuousInvocation',
+          message: 'continuousInvocation: true requires continuous execution.',
+        });
+      }
+      if (executionMode === 'continuous' && metadata.serverSideAsync === true) {
+        errors.push({
+          path: '/serverSideAsync',
+          message: 'Continuous execution cannot use serverSideAsync: true.',
+        });
+      }
+      if (
+        continuousInvocation === true &&
+        metadata.visibility &&
+        metadata.visibility !== 'ENVIRONMENT'
+      ) {
+        errors.push({
+          path: '/visibility',
+          message:
+            'Callable continuous functions require ENVIRONMENT visibility.',
+        });
+      }
+      return errors;
+    }
   );
 }
 

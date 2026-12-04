@@ -10,9 +10,9 @@
  *  2. determines the seeds — functions named on the command line (forced:
  *     deployed even when unchanged; automatic detection is then off unless
  *     `--seed-from` or `--paths` says otherwise), or, when nothing is named,
- *     every function (under `--paths`, if given) whose code or configured image differs from the
- *     target environment (`--seed-from remote`; `specs` compares against the
- *     generated SDK cache offline); intermediate CFXs inside the trees that
+ *     every function (under `--paths`, if given) whose code, configured image,
+ *     or execution settings differ from the target (`--seed-from remote`;
+ *     `specs` compares against the generated SDK cache); intermediate CFXs that
  *     were not compared yet are compared too and promoted when they differ,
  *  3. expands each seed to its transitive client-function callers up to the
  *     first server function on every path (server functions are leaves; code
@@ -44,6 +44,7 @@ import {
   fingerprintApiKey,
   getExistingFunctionDetails,
   getServerFunctionSettingsPatch,
+  hasServerFunctionExecutionDrift,
   locatePolyDir,
   normalizeMultilineText,
   readPolyGenerateProvenance,
@@ -428,6 +429,13 @@ async function detectRemoteSeeds(
           kind: 'update',
           detail: `code differs (local ${localCode.length} chars, deployed ${deployedCode.length} chars)`,
         });
+      } else if (hasServerFunctionExecutionDrift(file, details)) {
+        seeds.push({
+          key,
+          kind: 'update',
+          detail:
+            'configured server execution settings differ from the deployed settings',
+        });
       } else {
         const { image } = getServerFunctionDeployment(file);
         if (image !== undefined && image !== details.image) {
@@ -518,7 +526,7 @@ function detectSpecsSeeds(
   const specs = JSON.parse(readFileSync(specsPath, 'utf8')) as Array<
     Record<string, unknown>
   >;
-  const deployedCode = new Map<string, string>();
+  const deployedSpecs = new Map<string, Record<string, unknown>>();
   for (const spec of specs) {
     const type: FunctionFile['type'] | null =
       spec.type === 'customFunction'
@@ -529,16 +537,13 @@ function detectSpecsSeeds(
     if (!type || typeof spec.contextName !== 'string') {
       continue;
     }
-    deployedCode.set(
-      remoteKey(type, spec.contextName),
-      typeof spec.sourceCode === 'string' ? spec.sourceCode : ''
-    );
+    deployedSpecs.set(remoteKey(type, spec.contextName), spec);
   }
 
   const seeds: Seed[] = [];
   for (const file of files) {
     const key = keyOf(file);
-    const deployed = deployedCode.get(remoteKey(file.type, key));
+    const deployed = deployedSpecs.get(remoteKey(file.type, key));
     if (deployed === undefined) {
       seeds.push({
         key,
@@ -550,12 +555,21 @@ function detectSpecsSeeds(
     const localCode = normalizeMultilineText(
       readFileSync(file.tsFilePath, 'utf8')
     );
-    const cachedCode = normalizeMultilineText(deployed);
+    const cachedCode = normalizeMultilineText(
+      typeof deployed.sourceCode === 'string' ? deployed.sourceCode : ''
+    );
     if (localCode !== cachedCode) {
       seeds.push({
         key,
         kind: 'update',
         detail: `code differs from the specs cache (local ${localCode.length} chars, cached ${cachedCode.length} chars)`,
+      });
+    } else if (hasServerFunctionExecutionDrift(file, deployed)) {
+      seeds.push({
+        key,
+        kind: 'update',
+        detail:
+          'configured server execution settings differ from the specs cache',
       });
     } else if (getServerFunctionDeployment(file).image !== undefined) {
       // Generated SDK specs do not establish which runtime image is deployed.
@@ -781,7 +795,7 @@ export async function planPushDynamic(
       chalk.blue(
         `Comparing ${detectionFiles.length} function file(s)${
           scopeLabels.length > 0 ? ` under ${scopeLabels.join(', ')}` : ''
-        } with ${getBaseUrl()} (code and configured server image)...`
+        } with ${getBaseUrl()} (code, configured server image and execution settings)...`
       )
     );
     detected = await detectRemoteSeeds(
@@ -871,7 +885,7 @@ export async function planPushDynamic(
         }`
       : args.seedFrom === 'specs'
         ? `offline compare against the generated SDK specs cache${scopeLabel}`
-        : `compared with deployed code${scopeLabel}`;
+        : `compared with deployed functions${scopeLabel}`;
   logger.info(
     chalk.gray(
       `  ${explicit.seeds.length} forced, ${detected.length + promoted.length} detected (${sourceLabel})`
@@ -976,7 +990,7 @@ export async function planPushDynamic(
       continue;
     }
     try {
-      validateFunctionArtifact(file.metadata, file.tsFilePath, false);
+      validateFunctionArtifact(file);
       validateNamespace(file.metadata.context, 'Function', file.metadata.name);
     } catch (error) {
       logger.error(`  ${key}: ${(error as Error).message}`);
@@ -1081,6 +1095,12 @@ export async function planPushDynamic(
     );
     const deployment = getServerFunctionDeploymentPlan(file);
     if (deployment.image) logger.info(`        image: ${deployment.image}`);
+    if (deployment.executionMode !== undefined)
+      logger.info(`        execution mode: ${deployment.executionMode}`);
+    if (deployment.continuousInvocation !== undefined)
+      logger.info(
+        `        continuous invocation: ${deployment.continuousInvocation}`
+      );
     if (deployment.postDeployScript)
       logger.info(
         '        post-deploy script: configured (runs after successful deployment)'
@@ -1138,12 +1158,10 @@ export async function planPushDynamic(
       )
   );
   if (serverKeysWithoutKey.length > 0) {
-    // Same rule as `flow push`: an execution API key is optional. Production-sensitive
-    // branches are covered by the safeguards (POLYPROD_EXEC_KEY is mandatory there).
     const count = serverKeysWithoutKey.length;
     logger.info(
       chalk.gray(
-        `  note: ${count} server function(s) will be deployed without an execution API key (as flow push does); pass --execution-api-key or set ${EXECUTION_API_KEY_ENV} to attach one`
+        `  note: ${count} server function(s) have no execution API key configured. First continuous deployment requires one. Pass --execution-api-key or set ${EXECUTION_API_KEY_ENV} to attach one.`
       )
     );
   }

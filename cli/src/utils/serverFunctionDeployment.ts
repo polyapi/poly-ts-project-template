@@ -71,12 +71,19 @@ export function getServerFunctionDeployment(
 }
 
 /** Plan output deliberately omits shell commands, which can contain credentials. */
-export function getServerFunctionDeploymentPlan(func: FunctionIdentity): {
-  image?: string;
-  postDeployScript: boolean;
-} {
+export function getServerFunctionDeploymentPlan(func: FunctionFile) {
   const { image, script } = getServerFunctionDeployment(func);
-  return { image, postDeployScript: Boolean(script) };
+  const { executionMode, continuousInvocation } = func.metadata;
+  return {
+    image,
+    postDeployScript: Boolean(script),
+    ...(func.type === 'server' && executionMode !== undefined
+      ? { executionMode }
+      : {}),
+    ...(func.type === 'server' && continuousInvocation !== undefined
+      ? { continuousInvocation }
+      : {}),
+  };
 }
 
 export function parseDeployedFunctionId(output: string): string {

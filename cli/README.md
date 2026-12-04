@@ -763,6 +763,51 @@ When comparing AI Function and MCP server tools, Flow ignores fields the
 platform adds, but compares each `hardcoded` value whole: removing a property
 from a JSON value, or an entry from an array, updates the deployed binding.
 
+### Always Active server functions
+
+Declare execution settings in the server function's inline `polyConfig`:
+
+```ts
+export const polyConfig = {
+  name: 'watchOrders',
+  context: 'example.orders',
+  description: 'Watches for incoming orders.',
+  executionMode: 'continuous',
+  continuousInvocation: false,
+};
+```
+
+Attach `continuous.start` and `continuous.stop` to the named handler. For a
+listener (`false`), the runtime calls the handler without arguments after
+`start` resolves. The handler stays pending while listening. A callable worker
+(`true`) has `ENVIRONMENT` visibility and receives calls after `start` resolves.
+Both return `{ outcome: 'drained' | 'uncertain' }` from `stop`. Continuous
+execution requires the Node/Knative runtime and cannot use `serverSideAsync: true`.
+
+Both `push` and `push-dynamic` pass the declared settings to `poly function add`.
+Changing either setting can trigger a source redeploy even when the TypeScript
+matches. The gateway defaults new functions to `'request'` and `false` and
+preserves omitted fields on updates. If you set `continuousInvocation: true`
+without setting `executionMode`, the existing function must already be continuous.
+
+The earliest verified SDK source carrying both CLI flags is the
+[`polyapi` 0.28.7 candidate](https://github.com/polyapi/polyapi-typescript/commit/26834f8f580ce1694e65fbc437ea1a339ad45207).
+Before deploying, select a published workflow SDK that includes this support.
+Its `poly function add --help` must list `--execution-mode` and
+`--continuous-invocation`. Flow reports an unsupported SDK when the CLI rejects
+these flags.
+
+The target gateway must support Always Active, and a super-admin deployer is
+required to change the execution settings. The first continuous deployment also
+requires an execution API key for the target environment. For `push`, use an
+environment reference such as `executionApiKey: '{{SFX_EXECUTION_API_KEY}}'` in
+`polyConfig`. `push-dynamic` can also use `--execution-api-key` or
+`FLOW_EXECUTION_API_KEY`. Existing production overrides still take precedence.
+After deployment, verify the compiled JavaScript, current revision readiness,
+pod and restart state, and fresh revision-scoped startup logs. Check that the
+log window covers startup and read the continuous function status to confirm
+business readiness. [Gateway lifecycle contract](https://github.com/polyapi/poly-alpha/blob/bd98b7ad3591b7fc008c12480121586459bfdc46/src/function/continuous/README.md#L8-L76)
+
 ## MCP servers
 
 An MCP server exposes selected PolyAPI functions as tools to MCP clients such as

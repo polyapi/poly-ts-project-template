@@ -103,6 +103,8 @@ type PolyConfigMetadata = {
   generateContexts?: string[];
   executionApiKey?: string;
   cachePolyLibrary?: boolean | string;
+  executionMode?: FunctionFile['metadata']['executionMode'] | null;
+  continuousInvocation?: boolean | null;
   serverSideAsync?: boolean | string;
   containerConcurrency?: number | string | null;
 };
@@ -401,6 +403,22 @@ function areFunctionPayloadsEqual(
   );
 }
 
+export function hasServerFunctionExecutionDrift(
+  func: FunctionFile,
+  deployed: { executionMode?: unknown; continuousInvocation?: unknown }
+): boolean {
+  if (func.type !== 'server') return false;
+  const { executionMode, continuousInvocation } = func.metadata;
+  // The gateway preserves omitted settings on update. Older readbacks may
+  // omit the request-mode defaults, so only compare settings Flow manages.
+  return (
+    (executionMode !== undefined &&
+      executionMode !== (deployed.executionMode ?? 'request')) ||
+    (continuousInvocation !== undefined &&
+      continuousInvocation !== (deployed.continuousInvocation ?? false))
+  );
+}
+
 export async function getExistingFunctionDetails(
   client: ReturnType<typeof createClient<paths>>,
   func: ExistingFunctionRecord
@@ -603,7 +621,10 @@ async function decideFunctionSyncAction(
   const remotePayload = buildRemoteComparisonPayload(func, remoteDetails);
   const settings = getServerFunctionSettingsPatch(func, remoteDetails);
 
-  if (!areFunctionPayloadsEqual(localPayload, remotePayload)) {
+  if (
+    !areFunctionPayloadsEqual(localPayload, remotePayload) ||
+    hasServerFunctionExecutionDrift(func, remoteDetails)
+  ) {
     // A code deploy drops the Knative containerConcurrency override while the
     // stored value survives, so re-apply every declared setting afterwards.
     return {
@@ -620,6 +641,9 @@ async function decideFunctionSyncAction(
 function getPropertyName(propertyName: ts.PropertyName): string | null {
   if (ts.isIdentifier(propertyName) || ts.isStringLiteral(propertyName)) {
     return propertyName.text;
+  }
+  if (ts.isComputedPropertyName(propertyName)) {
+    return getStringLiteralValue(propertyName.expression) ?? null;
   }
 
   return null;
@@ -718,12 +742,14 @@ function extractPolyConfigFromTs(
   };
 
   for (const property of resolvedConfigObject.properties) {
+    const propertyName = property.name && getPropertyName(property.name);
     if (!ts.isPropertyAssignment(property)) {
-      continue;
-    }
-
-    const propertyName = getPropertyName(property.name);
-    if (!propertyName) {
+      if (
+        propertyName === 'executionMode' ||
+        propertyName === 'continuousInvocation'
+      ) {
+        metadata[propertyName] = null;
+      }
       continue;
     }
 
@@ -764,6 +790,18 @@ function extractPolyConfigFromTs(
       }
       case 'executionApiKey': {
         metadata.executionApiKey = getStringLiteralValue(property.initializer);
+        break;
+      }
+      case 'executionMode': {
+        const value = getStringLiteralValue(property.initializer);
+        metadata.executionMode =
+          value === 'request' || value === 'continuous' ? value : null;
+        break;
+      }
+      case 'continuousInvocation': {
+        const value = getBooleanLiteralValue(property.initializer);
+        metadata.continuousInvocation =
+          typeof value === 'boolean' ? value : null;
         break;
       }
       case 'cachePolyLibrary': {
@@ -1100,6 +1138,8 @@ export async function addFunction(
       generateContexts,
       executionApiKey,
       cachePolyLibrary,
+      executionMode,
+      continuousInvocation,
     } = func.metadata;
     const executionApiKeyOverride = getProductionExecutionApiKeyOverride(
       getProjectRoot()
@@ -1130,6 +1170,12 @@ export async function addFunction(
     // poly CLI requires either --server or --client flag
     if (isServerFunction) {
       args.push('--server');
+      if (executionMode !== undefined) {
+        args.push('--execution-mode', executionMode);
+      }
+      if (continuousInvocation !== undefined) {
+        args.push('--continuous-invocation', String(continuousInvocation));
+      }
       if (deployment.image) {
         args.push('--image', deployment.image);
       }
@@ -1171,7 +1217,29 @@ export async function addFunction(
     });
 
     child.on('close', async code => {
-      const cliFailure = extractCliFailure(`${stdout}\n${stderr}`);
+      const redactExecutionKey = (output: string): string =>
+        effectiveExecutionApiKey
+          ? output.split(effectiveExecutionApiKey).join('[redacted]')
+          : output;
+      const safeStdout = redactExecutionKey(stdout);
+      const safeStderr = redactExecutionKey(stderr);
+      const output = `${safeStdout}\n${safeStderr}`;
+      const cliFailure = extractCliFailure(output);
+
+      if (
+        isServerFunction &&
+        (executionMode !== undefined || continuousInvocation !== undefined) &&
+        /unknown arguments?:[^\r\n]*(execution-?mode|continuous-?invocation)/i.test(
+          output
+        )
+      ) {
+        log.error(
+          { name },
+          'The workflow TypeScript SDK does not support these server execution settings. Select an SDK with --execution-mode and --continuous-invocation.'
+        );
+        resolve('failed');
+        return;
+      }
 
       if (code === 0 && !cliFailure) {
         if (deployment.script && hookEnv) {
@@ -1199,8 +1267,8 @@ export async function addFunction(
             name,
             code,
             cliFailure,
-            stderr: stderr.trim(),
-            stdout: stdout.trim(),
+            stderr: safeStderr.trim(),
+            stdout: safeStdout.trim(),
           },
           'Function add failed'
         );
@@ -1209,7 +1277,10 @@ export async function addFunction(
     });
 
     child.on('error', error => {
-      log.error({ error, name }, 'Error running poly CLI for function');
+      log.error(
+        { code: (error as NodeJS.ErrnoException).code, name },
+        'Error running poly CLI for function'
+      );
       resolve('failed');
     });
   });
@@ -1405,9 +1476,7 @@ export async function syncFunctions(
     log.info(chalk.dim(`  → ${name} [${typeLabel}] (${context})`));
 
     // Validate artifact structure before syncing
-    if (
-      !validateFunctionArtifact(func.metadata, func.tsFilePath, skipInvalid)
-    ) {
+    if (!validateFunctionArtifact(func, skipInvalid)) {
       log.info(chalk.red('    [FAIL] Validation failed'));
       summary.failed++;
       continue;
@@ -1496,6 +1565,12 @@ export async function syncFunctions(
     if (options.dryRun) {
       const deployment = getServerFunctionDeploymentPlan(func);
       if (deployment.image) log.info(`    [PLAN] Image: ${deployment.image}`);
+      if (deployment.executionMode !== undefined)
+        log.info(`    [PLAN] Execution mode: ${deployment.executionMode}`);
+      if (deployment.continuousInvocation !== undefined)
+        log.info(
+          `    [PLAN] Continuous invocation: ${deployment.continuousInvocation}`
+        );
       if (Object.keys(decision.settings).length > 0)
         log.info(
           `    [PLAN] Then set ${describeServerFunctionSettings(decision.settings)}`

@@ -18,7 +18,10 @@ import type { FunctionFile } from '../types';
 import { createSummary } from '../types/summary';
 import * as apiClient from '../utils/apiClient';
 import * as deploymentConfig from '../utils/deploymentConfig';
-import { validateFunctionArtifact } from '../utils/validation';
+import {
+  ValidationFailedError,
+  validateFunctionArtifact,
+} from '../utils/validation';
 import {
   findFunctionFiles,
   getServerFunctionSettingsPatch,
@@ -151,7 +154,71 @@ test('polyConfig reads serverSideAsync and containerConcurrency', t => {
   const [func] = findFunctionFiles({ respectSkipPaths: false });
   assert.equal(func.metadata.serverSideAsync, true);
   assert.equal(func.metadata.containerConcurrency, 4);
-  assert.equal(validateFunctionArtifact(func.metadata, func.tsFilePath), true);
+  assert.equal(validateFunctionArtifact(func), true);
+});
+
+test('polyConfig preserves an explicit false for continuous invocation', t => {
+  fixture(t, {
+    localSource: source(
+      "executionMode: 'continuous', continuousInvocation: false,"
+    ),
+  });
+  const [func] = findFunctionFiles();
+  assert.equal(func.metadata.executionMode, 'continuous');
+  assert.equal(func.metadata.continuousInvocation, false);
+  assert.equal(validateFunctionArtifact(func), true);
+  assert.deepEqual(getServerFunctionSettingsPatch(func, null), {});
+});
+
+test('invalid execution settings fail function validation', async t => {
+  const cases = [
+    { settings: "executionMode: 'always',", field: 'executionMode' },
+    { settings: 'executionMode,', field: 'executionMode' },
+    {
+      settings: "continuousInvocation: 'false',",
+      field: 'continuousInvocation',
+    },
+    {
+      settings: 'continuousInvocation: makeBoolean(),',
+      field: 'continuousInvocation',
+    },
+    {
+      settings: "executionMode: 'request', continuousInvocation: true,",
+      field: 'continuousInvocation',
+    },
+    {
+      settings: "executionMode: 'continuous', serverSideAsync: true,",
+      field: 'serverSideAsync',
+    },
+    {
+      settings:
+        "executionMode: 'continuous', continuousInvocation: true, visibility: 'PUBLIC',",
+      field: 'visibility',
+    },
+  ];
+  for (const { settings, field } of cases) {
+    await t.test(settings, t => {
+      fixture(t, { localSource: source(settings) });
+      const [func] = findFunctionFiles();
+      assert.throws(
+        () => validateFunctionArtifact(func),
+        (error: unknown) =>
+          error instanceof ValidationFailedError &&
+          error.errors.some(issue => issue.path === `/${field}`)
+      );
+    });
+  }
+});
+
+test('client functions reject explicit execution settings, including false', t => {
+  fixture(t, { localSource: source('continuousInvocation: false,') });
+  const [func] = findFunctionFiles();
+  assert.throws(
+    () => validateFunctionArtifact({ ...func, type: 'client' }),
+    (error: unknown) =>
+      error instanceof ValidationFailedError &&
+      error.errors.some(issue => issue.message.includes('server-only'))
+  );
 });
 
 test('settings patch contains only the declared values that differ', () => {

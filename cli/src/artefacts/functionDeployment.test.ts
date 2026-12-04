@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
+import { compileFunction } from 'node:vm';
 import createClient from 'openapi-fetch';
 import * as transpiler from 'polyapi/build/transpiler';
 import {
@@ -28,13 +29,19 @@ import { addFunction, findFunctionFiles, syncFunctions } from './functions';
 
 const functionId = '12345678-1234-1234-1234-123456789abc';
 const functionKey = 'example.database.adapter';
-const source = `export const polyConfig = {
-  name: 'adapter', context: 'example.database', description: 'Database adapter'
+const adapterSource = (settings = '') => `export const polyConfig = {
+  name: 'adapter', context: 'example.database', description: 'Database adapter',
+  ${settings}
 };
 export default async function adapter(): Promise<number> { return 1; }
 `;
+const source = adapterSource();
+const continuousSource = (callable: boolean) =>
+  adapterSource(
+    `executionMode: 'continuous', continuousInvocation: ${callable},`
+  );
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, localSource = source) {
   const root = realpathSync(
     mkdtempSync(path.join(tmpdir(), 'flow-deployment-'))
   );
@@ -51,7 +58,7 @@ function fixture(t: TestContext) {
     path.join(projectRoot, 'package.json'),
     JSON.stringify({ dependencies: { polyapi: '0.27.8' } })
   );
-  writeFileSync(path.join(serverDir, 'adapter.ts'), source);
+  writeFileSync(path.join(serverDir, 'adapter.ts'), localSource);
   process.chdir(projectRoot);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('POLY_DEPLOY_') || key === 'POLYAPI_NAMESPACES')
@@ -117,10 +124,12 @@ function fixture(t: TestContext) {
     context: 'example.database',
     name: 'adapter',
     description: 'Database adapter',
-    code: source,
+    code: localSource,
     visibility: 'ENVIRONMENT',
     externalDependencies: {},
     image: 'db2-runtime:v1',
+    executionMode: undefined as string | undefined,
+    continuousInvocation: undefined as boolean | undefined,
   };
   let deployed = true;
   const client = createClient<paths>({
@@ -211,6 +220,63 @@ test('deployments without hooks do not require a function ID in SDK output', asy
   delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
   f.outcomes.output = 'Success\n';
   assert.equal(await addFunction(f.file), 'deployed');
+  assert.equal(f.calls.length, 1);
+  assert.ok(!f.calls[0].args.includes('--execution-mode'));
+  assert.ok(!f.calls[0].args.includes('--continuous-invocation'));
+});
+
+test('normal push redeploys when only execution mode differs', async t => {
+  const f = fixture(t, continuousSource(false));
+  f.remote.image = 'db2-runtime:v2';
+  const run = async (dryRun: boolean) => {
+    const summary = createSummary().functions;
+    await syncFunctions(f.client, summary, [], false, false, {
+      detectOrphans: false,
+      dryRun,
+    });
+    return summary;
+  };
+
+  assert.equal((await run(true)).planned, 1);
+  assert.equal(f.calls.length, 0);
+  assert.equal((await run(false)).updated, 1);
+  const [deploy] = f.calls;
+  const firstFlag = deploy.args.indexOf('--server');
+  assert.deepEqual(deploy.args.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'continuous',
+    '--continuous-invocation',
+    'false',
+  ]);
+
+  f.remote.executionMode = 'continuous';
+  assert.equal((await run(true)).skipped, 1);
+  f.remote.continuousInvocation = true;
+  assert.equal((await run(true)).planned, 1);
+});
+
+test('explicit request settings match legacy readbacks without runtime fields', async t => {
+  const f = fixture(
+    t,
+    adapterSource("executionMode: 'request', continuousInvocation: false,")
+  );
+  f.remote.image = 'db2-runtime:v2';
+  const summary = createSummary().functions;
+  await syncFunctions(f.client, summary, [], false, false, {
+    detectOrphans: false,
+    dryRun: true,
+  });
+  assert.equal(summary.skipped, 1);
+  assert.equal(f.calls.length, 0);
+});
+
+test('an SDK that rejects execution flags fails without a second deployment attempt', async t => {
+  const f = fixture(t, continuousSource(false));
+  f.outcomes.deployCode = 1;
+  f.outcomes.output =
+    'Unknown arguments: execution-mode, continuous-invocation';
+  assert.equal(await addFunction(f.file), 'failed');
   assert.equal(f.calls.length, 1);
 });
 
@@ -358,8 +424,46 @@ test('dynamic push stops subsequent functions after a hook fails', async t => {
   assert.equal(f.calls.length, 2);
 });
 
+test('dynamic push seeds invocation-only drift and deploys callable continuous functions', async t => {
+  const f = fixture(t, continuousSource(true));
+  f.remote.image = 'db2-runtime:v2';
+  f.remote.executionMode = 'continuous';
+  const result = await planPushDynamic(f.args, f.context, {
+    detectOrphans: false,
+  });
+  if (result.kind !== 'plan') throw new Error('Expected plan');
+  assert.deepEqual(result.plan.order, [functionKey]);
+  assert.match(result.plan.seeds[0].detail, /execution settings differ/);
+  const summary = createSummary().functions;
+  await executePushDynamicPlan(
+    result.plan,
+    f.args,
+    f.context,
+    summary,
+    [],
+    false
+  );
+  const { args } = f.calls[0];
+  const firstFlag = args.indexOf('--server');
+  assert.deepEqual(args.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'continuous',
+    '--continuous-invocation',
+    'true',
+  ]);
+  assert.equal(summary.updated, 1);
+
+  f.remote.continuousInvocation = true;
+  const same = await planPushDynamic(f.args, f.context, {
+    detectOrphans: false,
+  });
+  if (same.kind !== 'plan') throw new Error('Expected plan');
+  assert.deepEqual(same.plan.order, []);
+});
+
 test('dynamic JSON plans expose the image and hook presence without shell commands', async t => {
-  const f = fixture(t);
+  const f = fixture(t, continuousSource(false));
   let output = '';
   t.mock.method(process.stdout, 'write', (chunk: string) => {
     output += chunk;
@@ -372,6 +476,8 @@ test('dynamic JSON plans expose the image and hook presence without shell comman
   assert.deepEqual(plan.nodes[0].deployment, {
     image: 'db2-runtime:v2',
     postDeployScript: true,
+    executionMode: 'continuous',
+    continuousInvocation: false,
   });
   assert.ok(!output.includes('scripts/post.sh'));
   assert.equal(f.calls.length, 0);
@@ -408,6 +514,85 @@ test('specs-based dynamic detection redeploys configured images whose deployed v
     /cannot be verified from the specs cache/
   );
   assert.equal(f.calls.length, 0);
+});
+
+test('specs-based dynamic detection compares execution settings independently of source', async t => {
+  const localSource = continuousSource(false);
+  const f = fixture(t, localSource);
+  delete process.env.POLY_DEPLOY_SERVER_FUNCTION_IMAGES;
+  const polyDir = path.join(f.root, 'synthetic-sdk');
+  const libDir = path.join(polyDir, 'lib');
+  mkdirSync(libDir, { recursive: true });
+  writeFileSync(
+    path.join(libDir, '.flow-generate.json'),
+    JSON.stringify({
+      keyFingerprint: functions.fingerprintApiKey('synthetic-api-key'),
+    })
+  );
+  t.mock.method(functions, 'locatePolyDir', () => polyDir);
+  const plan = async (continuousInvocation: boolean) => {
+    writeFileSync(
+      path.join(libDir, 'specs.json'),
+      JSON.stringify([
+        {
+          type: 'serverFunction',
+          contextName: functionKey,
+          sourceCode: localSource,
+          executionMode: 'continuous',
+          continuousInvocation,
+        },
+      ])
+    );
+    const result = await planPushDynamic(
+      { ...f.args, seedFrom: 'specs', dryRun: true },
+      f.context,
+      { detectOrphans: false }
+    );
+    if (result.kind !== 'plan') throw new Error('Expected plan');
+    return result.plan;
+  };
+  assert.match((await plan(true)).seeds[0].detail, /execution settings differ/);
+  assert.deepEqual((await plan(false)).order, []);
+  assert.equal(f.calls.length, 0);
+});
+
+test('the workflow SDK compiles the attached lifecycle into the continuous wrapper', async t => {
+  const workflowRoot = path.resolve(__dirname, '../../../workflows');
+  const sdkModule = require.resolve('polyapi/build/transpiler', {
+    paths: [workflowRoot],
+  });
+  const sdk = require(sdkModule) as {
+    transpileFunction?: (file: string, name: string) => unknown;
+    functionDeployFields?: (
+      transpiled: unknown,
+      context: string
+    ) => { code: string };
+  };
+  if (!sdk.transpileFunction || !sdk.functionDeployFields) {
+    t.skip(
+      'Installed workflow SDK lacks the owning source deployment compiler'
+    );
+    return;
+  }
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  process.chdir(workflowRoot);
+  const fixturePath = path.resolve(
+    __dirname,
+    '../../../cli/src/artefacts/fixtures/continuousWorker.ts'
+  );
+  const { code } = sdk.functionDeployFields(
+    sdk.transpileFunction(fixturePath, 'continuousWorker'),
+    'example.database'
+  );
+  const loadHandler = compileFunction(
+    `return async () => {\n${code}\nreturn continuousWorker;\n};`,
+    ['exports']
+  )({});
+  const handler = await loadHandler();
+  assert.equal(handler.length, 0);
+  await handler.continuous.start();
+  assert.deepEqual(await handler.continuous.stop(), { outcome: 'drained' });
 });
 
 test('malformed settings fail before HTTP or process execution and previews omit commands', async t => {
