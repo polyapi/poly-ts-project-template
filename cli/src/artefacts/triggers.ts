@@ -27,6 +27,7 @@ import {
   matchesAnyRequiredNamespace,
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
+import { logPushDetail } from '../utils/pushDiagnostics';
 import { validateTriggerArtifact } from '../utils/validation';
 import {
   getReferenceableServerFunctions,
@@ -241,8 +242,15 @@ async function postTrigger(
           existingWaitForResponse === payload.waitForResponse &&
           (payload.name ?? '') === (existingName ?? '');
         if (isSame && !force) {
+          logPushDetail(log, 'Compared trigger fields match the target.');
           return 'noop';
         }
+        logPushDetail(
+          log,
+          isSame
+            ? '--force requested recreation of the existing trigger.'
+            : 'Compared trigger fields differ; the trigger will be recreated.'
+        );
         if (dryRun) {
           return 'updated';
         }
@@ -319,8 +327,15 @@ async function postTrigger(
           (existingTrigger.enabled ?? true) === (enabled ?? true) &&
           (payload.name ?? '') === (existingTrigger.name ?? '');
         if (isSame && !force) {
+          logPushDetail(log, 'Compared trigger fields match the target.');
           return 'noop';
         }
+        logPushDetail(
+          log,
+          isSame
+            ? '--force requested recreation of the existing trigger.'
+            : 'Compared trigger fields differ; the trigger will be recreated.'
+        );
         if (dryRun) {
           return 'updated';
         }
@@ -337,6 +352,9 @@ async function postTrigger(
       return 'failed';
     }
 
+    if (!existingTrigger) {
+      logPushDetail(log, 'No matching trigger exists in the target.');
+    }
     if (dryRun) {
       return existingTrigger ? 'updated' : 'created';
     }

@@ -4,6 +4,7 @@ import type { components, paths } from '../sdk/schema';
 import type { WebhookFile } from '../types';
 import type { ArtifactSummary, OrphanedResource } from '../types/summary';
 import { areComparisonPayloadsEqual } from '../utils/payloadComparison';
+import { logPushComparison, logPushDetail } from '../utils/pushDiagnostics';
 
 type WebhookHandleBasicDto = components['schemas']['WebhookHandleBasicDto'];
 type WebhookHandleDto = components['schemas']['WebhookHandleDto'];
@@ -516,14 +517,12 @@ async function postWebhook(
         client,
         existingWebhook.id
       );
-      if (
-        !force &&
-        webhookDetails &&
-        areComparisonPayloadsEqual(
-          payload,
-          buildRemoteWebhookPayload(payload, webhookDetails, existingWebhook)
-        )
-      ) {
+      const remotePayload =
+        !force && webhookDetails
+          ? buildRemoteWebhookPayload(payload, webhookDetails, existingWebhook)
+          : null;
+      logPushComparison(log, payload, remotePayload, force);
+      if (remotePayload && areComparisonPayloadsEqual(payload, remotePayload)) {
         return 'noop';
       }
 
@@ -561,6 +560,7 @@ async function postWebhook(
         return 'updated';
       }
     } else {
+      logPushDetail(log, 'No matching resource exists in the target.');
       if (dryRun) {
         return 'created';
       }

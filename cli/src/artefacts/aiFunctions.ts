@@ -29,6 +29,7 @@ import {
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
 import { buildChangedFieldsPayload } from '../utils/payloadComparison';
+import { logChangedFields, logPushDetail } from '../utils/pushDiagnostics';
 import { validateAiFunctionArtifact } from '../utils/validation';
 import { getReferenceableFunctions } from './references';
 import { getExistingVariables } from './variables';
@@ -385,6 +386,7 @@ async function syncAiFunction(
   );
 
   if (!remoteListItem) {
+    logPushDetail(log, 'No matching AI function exists in the target.');
     if (dryRun) {
       return 'created';
     }
@@ -437,6 +439,10 @@ async function syncAiFunction(
   }
   const update = buildAiFunctionUpdatePayload(payload, remote);
   if (update.immutableChanges.length > 0) {
+    logPushDetail(
+      log,
+      `Create-only fields differ: ${update.immutableChanges.join(', ')}`
+    );
     log.error(
       {
         name: aiFunction.content.name,
@@ -447,10 +453,13 @@ async function syncAiFunction(
     return 'failed';
   }
 
-  if (Object.keys(update.payload).length === 0) {
+  const changedFields = Object.keys(update.payload);
+  if (changedFields.length === 0) {
+    logPushDetail(log, 'Compared fields match the target.');
     return 'noop';
   }
 
+  logChangedFields(log, changedFields);
   const patchPayload = update.payload;
 
   if (dryRun) {

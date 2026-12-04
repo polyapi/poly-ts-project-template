@@ -30,6 +30,7 @@ import {
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
 import { areComparisonPayloadsEqual } from '../utils/payloadComparison';
+import { logPushComparison, logPushDetail } from '../utils/pushDiagnostics';
 import { validateTableArtifact } from '../utils/validation';
 
 type TableResponseDto = components['schemas']['TableResponseDto'];
@@ -360,14 +361,12 @@ async function postTable(
         client,
         existingTable.id
       );
-      if (
-        !force &&
-        existingTableDetails &&
-        areComparisonPayloadsEqual(
-          payload,
-          buildRemoteTablePayload(payload, existingTableDetails)
-        )
-      ) {
+      const remotePayload =
+        !force && existingTableDetails
+          ? buildRemoteTablePayload(payload, existingTableDetails)
+          : null;
+      logPushComparison(log, payload, remotePayload, force);
+      if (remotePayload && areComparisonPayloadsEqual(payload, remotePayload)) {
         return 'noop';
       }
 
@@ -409,6 +408,7 @@ async function postTable(
       return 'updated';
     }
 
+    logPushDetail(log, 'No matching resource exists in the target.');
     if (dryRun) {
       return 'created';
     }

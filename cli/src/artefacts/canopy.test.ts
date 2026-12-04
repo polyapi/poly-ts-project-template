@@ -232,6 +232,81 @@ function loadCanopy(): typeof import('./canopy') {
   return require('./canopy');
 }
 
+test('verbose Canopy create failures show HTTP status and validation fields', async t => {
+  t.mock.property(process, 'env', testEnvironment);
+  const logging: typeof import('../utils/logger') = require('../utils/logger');
+  const log = logging.logger.child({}, { level: 'debug' });
+  const details: string[] = [];
+  t.mock.method(log, 'debug', (message: string) => details.push(message));
+  t.mock.method(logging, 'createLogger', () => log);
+  const { syncCanopy } = loadCanopy();
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) =>
+    init.method === 'POST'
+      ? Response.json(
+          {
+            message: [
+              'config.collections.0.property extraField should not exist',
+              'config.enabled must be a boolean value',
+              'Unexpected value: synthetic-private-value',
+            ],
+            input: 'synthetic-private-value',
+          },
+          { status: 400 }
+        )
+      : Response.json([])
+  );
+
+  const summary = createSummary().canopy;
+  await syncCanopy(summary, {}, [
+    { filePath: '/unused/app.json', fileName: 'app.json', content: config },
+  ]);
+
+  assert.equal(summary.failed, 1);
+  assert.match(
+    details.join('\n'),
+    /POST \/applications → HTTP 400 Bad Request/
+  );
+  assert.match(
+    details.join('\n'),
+    /config\.collections\.0\.extraField is not allowed/
+  );
+  assert.match(details.join('\n'), /config\.enabled must be a boolean value/);
+  assert.doesNotMatch(details.join('\n'), /synthetic-private-value/);
+});
+
+test('verbose Canopy dry runs explain updates and skips without writing', async t => {
+  t.mock.property(process, 'env', testEnvironment);
+  const logging: typeof import('../utils/logger') = require('../utils/logger');
+  const log = logging.logger.child({}, { level: 'debug' });
+  const details: string[] = [];
+  t.mock.method(log, 'debug', (message: string) => details.push(message));
+  t.mock.method(logging, 'createLogger', () => log);
+  const { syncCanopy } = loadCanopy();
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    assert.equal(init.method, 'GET');
+    return url.endsWith('/applications')
+      ? Response.json([{ id: 'app-id', ...config }])
+      : Response.json(config);
+  });
+
+  const summary = createSummary().canopy;
+  await syncCanopy(summary, { dryRun: true }, [
+    {
+      filePath: '/unused/change.json',
+      fileName: 'change.json',
+      content: { id: 'app-id', ...config, name: 'Changed app' },
+    },
+    { filePath: '/unused/app.json', fileName: 'app.json', content: config },
+  ]);
+
+  assert.equal(summary.planned, 1);
+  assert.equal(summary.skipped, 1);
+  assert.deepEqual(details, [
+    '    [DETAIL] Changed fields: name',
+    '    [DETAIL] Compared fields match the target.',
+  ]);
+});
+
 test('Canopy POST, PUT, and PATCH writes share one OTP and reads omit it', async t => {
   t.mock.property(process, 'env', { ...testEnvironment, OTP_ENABLED: 'true' });
   setInteractiveTerminal(t, true);

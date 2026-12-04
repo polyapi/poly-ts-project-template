@@ -48,6 +48,15 @@ pnpm workflows push:dynamic:dry-run
 pnpm workflows push:dynamic -- src/<workflow>/client/<file>.ts
 ```
 
+Use `--verbose` with `push` or `push-dynamic`, including in dry runs, to
+see why Flow plans or skips an action, which compared fields differ, and the
+HTTP status and recognized validation rules for failed requests. With
+`push-dynamic --json`, diagnostic lines go to stderr.
+
+```bash
+pnpm workflows push --dry-run --verbose --types canopy --paths src/myWorkflow
+```
+
 `push-dynamic` is `push` with a dependency-aware function step: the same
 pipeline, options, scope prompt and safeguards, but functions are handled by
 building the local `poly.*` call graph, seeding it with the functions named
