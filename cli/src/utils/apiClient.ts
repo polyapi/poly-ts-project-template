@@ -13,6 +13,11 @@ import {
 } from './environment';
 import { findWorkspaceRoot } from './fileSystem';
 import { chalk, logger, warningColor } from './logger';
+import {
+  logPushApiFailure,
+  logPushDetail,
+  readPushValidationError,
+} from './pushDiagnostics';
 
 class OtpManager {
   private cachedOtp?: Promise<string>;
@@ -253,7 +258,9 @@ export function getBaseUrl(): string {
 /**
  * Create a PolyAPI client instance
  */
-export function createPolyApiClient(): ReturnType<typeof createClient<paths>> {
+export function createPolyApiClient(
+  verbose: boolean = false
+): ReturnType<typeof createClient<paths>> {
   const baseUrl = getBaseUrl();
 
   const client = createClient<paths>({
@@ -281,6 +288,27 @@ export function createPolyApiClient(): ReturnType<typeof createClient<paths>> {
       return request;
     },
   });
+
+  if (verbose) {
+    client.use({
+      async onResponse({ request, schemaPath, response }) {
+        if (!response.ok) {
+          logPushApiFailure(
+            logger,
+            `${request.method} ${schemaPath}`,
+            response.status,
+            await readPushValidationError(response)
+          );
+        }
+      },
+      onError({ request, schemaPath }) {
+        logPushDetail(
+          logger,
+          `${request.method} ${schemaPath} failed before an HTTP response was received.`
+        );
+      },
+    });
+  }
 
   return client;
 }

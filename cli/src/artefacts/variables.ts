@@ -29,6 +29,7 @@ import {
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
 import { areComparisonPayloadsEqual } from '../utils/payloadComparison';
+import { logPushComparison, logPushDetail } from '../utils/pushDiagnostics';
 import { validateVariableArtifact } from '../utils/validation';
 
 const log = createLogger('variables');
@@ -712,7 +713,13 @@ async function postVariable(
         existingVariable.id
       );
       // A list response may omit secrecy. Do not write without verified detail.
-      if (!existingVariableDetails) return 'failed';
+      if (!existingVariableDetails) {
+        logPushDetail(
+          log,
+          'Remote variable details are required to verify secrecy before writing.'
+        );
+        return 'failed';
+      }
 
       if (isObscuredVariable(variable.content) && !force) {
         return 'requires-force';
@@ -730,16 +737,17 @@ async function postVariable(
         isProtectedVariable(payload, existingVariableDetails) &&
         updatePayload.value === undefined;
 
-      if (
-        !force &&
-        areComparisonPayloadsEqual(
-          updatePayload,
-          buildRemoteVariablePayload(
+      const remotePayload = force
+        ? null
+        : buildRemoteVariablePayload(
             updatePayload,
             existingVariableDetails,
             updatePayload.value !== undefined
-          )
-        )
+          );
+      logPushComparison(log, updatePayload, remotePayload, force);
+      if (
+        remotePayload &&
+        areComparisonPayloadsEqual(updatePayload, remotePayload)
       ) {
         return 'noop';
       }
@@ -880,6 +888,7 @@ async function postVariable(
         return metadataOnly ? 'secret-metadata-updated' : 'updated';
       }
     } else {
+      logPushDetail(log, 'No matching variable exists in the target.');
       if (dryRun) {
         return 'created';
       }
