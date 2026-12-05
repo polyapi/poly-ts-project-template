@@ -227,9 +227,8 @@ function writeJson(value: unknown): void {
 }
 
 /**
- * Strict listing: unlike the shared helpers used by `push` (which swallow
- * errors into an empty list), a failed list call must not be mistaken for
- * "nothing deployed" — that would turn every function into a `create` seed.
+ * A failed list call must not be mistaken for "nothing deployed" or every
+ * function of that type would become a `create` seed.
  */
 async function listFunctions(
   client: PolyClient,
@@ -260,17 +259,11 @@ async function listFunctions(
   }
 }
 
-async function fetchRemoteInventory(
-  client: PolyClient
-): Promise<Map<string, RemoteFunctionInfo> | null> {
+async function fetchRemoteInventory(client: PolyClient) {
   const [servers, clients] = await Promise.all([
     listFunctions(client, 'server'),
     listFunctions(client, 'client'),
   ]);
-  if (!servers || !clients) {
-    return null;
-  }
-
   const inventory = new Map<string, RemoteFunctionInfo>();
   const register = (type: FunctionFile['type'], remote: any): void => {
     if (!matchesAnyRequiredNamespace(remote?.context)) {
@@ -292,13 +285,17 @@ async function fetchRemoteInventory(
           : undefined,
     });
   };
-  for (const remote of servers) {
+  for (const remote of servers ?? []) {
     register('server', remote);
   }
-  for (const remote of clients) {
+  for (const remote of clients ?? []) {
     register('client', remote);
   }
-  return inventory;
+  return {
+    inventory,
+    hasServerList: servers !== null,
+    complete: servers !== null && clients !== null,
+  };
 }
 
 function resolveExplicitSeeds(
@@ -734,7 +731,8 @@ export async function planPushDynamic(
   logger.info(
     chalk.gray(`  listing deployed functions at ${getBaseUrl()} ...`)
   );
-  const inventory = await fetchRemoteInventory(context.client);
+  const remote = await fetchRemoteInventory(context.client);
+  const inventory = remote.complete ? remote.inventory : null;
   if (!inventory) {
     if (args.seedFrom === 'remote') {
       logger.error(
@@ -992,8 +990,11 @@ export async function planPushDynamic(
       continue;
     }
     try {
-      const deployed = inventory?.get(remoteKey(file.type, key));
-      validateFunctionArtifact(file, false, deployed?.executionMode);
+      const deployed = remote.inventory.get(remoteKey(file.type, key));
+      const deployedMode = remote.hasServerList
+        ? (deployed?.executionMode ?? 'request')
+        : null;
+      validateFunctionArtifact(file, false, deployedMode);
       validateNamespace(file.metadata.context, 'Function', file.metadata.name);
     } catch (error) {
       logger.error(`  ${key}: ${(error as Error).message}`);

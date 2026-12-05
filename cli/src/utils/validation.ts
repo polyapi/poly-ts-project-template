@@ -230,6 +230,9 @@ export function validateWebhookArtifact(
 
 /**
  * Validate a function artifact (metadata)
+ * Deployment callers pass null when the server listing is unavailable and
+ * 'request' when a successful listing has no saved mode. Source-only callers
+ * omit the deployed mode.
  */
 export function validateFunctionArtifact(
   { metadata, tsFilePath, type }: FunctionFile,
@@ -263,21 +266,33 @@ export function validateFunctionArtifact(
           message: 'continuousInvocation: true requires continuous execution.',
         });
       }
-      if (executionMode === 'continuous' && metadata.serverSideAsync === true) {
-        errors.push({
-          path: '/serverSideAsync',
-          message: 'Continuous execution cannot use serverSideAsync: true.',
-        });
-      }
-      if (
-        metadata.containerConcurrency !== undefined &&
-        ((executionMode ?? deployedExecutionMode) === 'continuous' ||
-          continuousInvocation === true)
+      const effectiveMode = executionMode ?? deployedExecutionMode;
+      const background = metadata.serverSideAsync === true;
+      const concurrency = metadata.containerConcurrency !== undefined;
+      if (effectiveMode === 'continuous' || continuousInvocation === true) {
+        if (background) {
+          errors.push({
+            path: '/serverSideAsync',
+            message: 'Continuous execution cannot use serverSideAsync: true.',
+          });
+        }
+        if (concurrency) {
+          errors.push({
+            path: '/containerConcurrency',
+            message:
+              'Continuous functions do not support containerConcurrency. Remove this setting from polyConfig.',
+          });
+        }
+      } else if (
+        continuousInvocation === false &&
+        effectiveMode !== undefined &&
+        effectiveMode !== 'request' &&
+        (background || concurrency)
       ) {
         errors.push({
-          path: '/containerConcurrency',
+          path: '/executionMode',
           message:
-            'Continuous functions do not support containerConcurrency. Remove this setting from polyConfig.',
+            'Cannot verify the deployed execution mode for request-only settings with continuousInvocation: false. Retry when the server function list is available, or declare executionMode: request for a request-mode function.',
         });
       }
       if (

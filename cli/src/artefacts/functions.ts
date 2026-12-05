@@ -38,6 +38,7 @@ import {
 import { filterOrphansByContext } from '../utils/orphans';
 import {
   getServerFunctionDeployment,
+  getServerFunctionDeploymentMode,
   getServerFunctionDeploymentPlan,
   parseDeployedFunctionId,
   readServerFunctionDeploymentConfig,
@@ -539,7 +540,7 @@ export async function applyServerFunctionSettings(
   }
   let id = functionId;
   if (!id) {
-    const matches = (await getExistingServerFunctions(client)).filter(
+    const matches = ((await getExistingServerFunctions(client)) ?? []).filter(
       remote =>
         remote.name === func.metadata.name &&
         remote.context === func.metadata.context
@@ -903,18 +904,18 @@ export function findFunctionFiles(
  */
 export async function getExistingServerFunctions(
   client: ReturnType<typeof createClient<paths>>
-): Promise<any[]> {
+): Promise<any[] | null> {
   try {
     const { data, error } = await client.GET('/functions/server', {});
 
     if (error || !data) {
-      return [];
+      return null;
     }
 
     return (data as any[]).map(f => ({ ...f, _functionType: 'server' }));
   } catch (error) {
     log.warn({ error }, 'Failed to fetch server functions from API');
-    return [];
+    return null;
   }
 }
 
@@ -1139,9 +1140,9 @@ export async function addFunction(
       generateContexts,
       executionApiKey,
       cachePolyLibrary,
-      executionMode,
       continuousInvocation,
     } = func.metadata;
+    const executionMode = getServerFunctionDeploymentMode(func.metadata);
     const executionApiKeyOverride = getProductionExecutionApiKeyOverride(
       getProjectRoot()
     );
@@ -1354,10 +1355,11 @@ export async function syncFunctions(
 
   // Step 1: Get existing functions from API (filtered by namespace)
   const namespaces = getRequiredNamespaces();
-  const [allServerFunctions, allClientFunctions] = await Promise.all([
+  const [serverFunctions, allClientFunctions] = await Promise.all([
     getExistingServerFunctions(client),
     getExistingClientFunctions(client),
   ]);
+  const allServerFunctions = serverFunctions ?? [];
   const allFunctions = [...allServerFunctions, ...allClientFunctions];
   const existingFunctions = allFunctions.filter((func: any) =>
     matchesAnyRequiredNamespace(func.context)
@@ -1480,7 +1482,9 @@ export async function syncFunctions(
     log.info(chalk.dim(`  → ${name} [${typeLabel}] (${context})`));
 
     // Validate artifact structure before syncing
-    if (!validateFunctionArtifact(func, skipInvalid, existing?.executionMode)) {
+    const deployedMode =
+      serverFunctions === null ? null : (existing?.executionMode ?? 'request');
+    if (!validateFunctionArtifact(func, skipInvalid, deployedMode)) {
       log.info(chalk.red('    [FAIL] Validation failed'));
       summary.failed++;
       continue;

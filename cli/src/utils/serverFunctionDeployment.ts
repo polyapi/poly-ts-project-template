@@ -70,10 +70,31 @@ export function getServerFunctionDeployment(
   return { image: config.images.get(key), script: config.scripts.get(key) };
 }
 
+export function getServerFunctionDeploymentMode(
+  metadata: FunctionFile['metadata']
+): FunctionFile['metadata']['executionMode'] {
+  const {
+    executionMode,
+    continuousInvocation,
+    serverSideAsync,
+    containerConcurrency,
+  } = metadata;
+  if (
+    continuousInvocation === false &&
+    (serverSideAsync === true || containerConcurrency !== undefined)
+  ) {
+    // Validation allows this combination in request mode. Bind that mode in
+    // the SDK deploy so a concurrent conversion cannot inherit continuous mode.
+    return executionMode ?? 'request';
+  }
+  return executionMode;
+}
+
 /** Plan output deliberately omits shell commands, which can contain credentials. */
 export function getServerFunctionDeploymentPlan(func: FunctionFile) {
   const { image, script } = getServerFunctionDeployment(func);
-  const { executionMode, continuousInvocation } = func.metadata;
+  const executionMode = getServerFunctionDeploymentMode(func.metadata);
+  const { continuousInvocation } = func.metadata;
   return {
     image,
     postDeployScript: Boolean(script),

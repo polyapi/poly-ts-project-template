@@ -797,6 +797,11 @@ Changing either setting can trigger a source redeploy even when the TypeScript
 matches. The gateway defaults new functions to `'request'` and `false` and
 preserves omitted fields on updates. If you set `continuousInvocation: true`
 without setting `executionMode`, the existing function must already be continuous.
+If `continuousInvocation: false` is paired with request-only settings and Flow
+cannot verify the inherited mode, restore access to the server function list
+or declare `executionMode: 'request'` for a request-mode function. Flow passes
+the verified request mode explicitly when deploying this combination so a
+concurrent conversion to continuous mode causes the deploy to be rejected.
 
 The earliest verified SDK source carrying both CLI flags is the
 [`polyapi` 0.28.7 candidate](https://github.com/polyapi/polyapi-typescript/commit/26834f8f580ce1694e65fbc437ea1a339ad45207).

@@ -133,14 +133,18 @@ function fixture(t: TestContext, localSource = source) {
     continuousInvocation: undefined as boolean | undefined,
   };
   let deployed = true;
+  const listStatus = { server: 200, client: 200 };
   const client = createClient<paths>({
     baseUrl: 'https://polyapi.test',
     fetch: async request => {
       assert.equal(request.method, 'GET');
       const pathname = new URL(request.url).pathname;
       if (pathname === '/functions/server')
-        return Response.json(deployed ? [remote] : []);
-      if (pathname === '/functions/client') return Response.json([]);
+        return Response.json(deployed ? [remote] : [], {
+          status: listStatus.server,
+        });
+      if (pathname === '/functions/client')
+        return Response.json([], { status: listStatus.client });
       if (pathname === `/functions/server/${functionId}`)
         return Response.json(remote);
       throw new Error(`Unexpected request: ${pathname}`);
@@ -179,6 +183,7 @@ function fixture(t: TestContext, localSource = source) {
     projectRoot,
     calls,
     outcomes,
+    listStatus,
     remote,
     client,
     args,
@@ -272,8 +277,14 @@ test('explicit request settings match legacy readbacks without runtime fields', 
   assert.equal(f.calls.length, 0);
 });
 
-test('both push modes reject request concurrency before a continuous deployment', async t => {
-  const cases = [
+test('both push modes reject incompatible request settings before deployment', async t => {
+  const cases: Array<{
+    name: string;
+    settings: string;
+    deployedMode?: string;
+    field?: string;
+    listFailure?: 'server' | 'client';
+  }> = [
     {
       name: 'explicit continuous mode with a numeric override',
       settings: "executionMode: 'continuous', containerConcurrency: 4,",
@@ -289,28 +300,136 @@ test('both push modes reject request concurrency before a continuous deployment'
       settings: 'containerConcurrency: 4,',
       deployedMode: 'continuous',
     },
+    {
+      name: 'background execution with inherited continuous mode',
+      settings: 'continuousInvocation: false, serverSideAsync: true,',
+      deployedMode: 'continuous',
+      field: '/serverSideAsync',
+    },
+    {
+      name: 'client listing fails but the continuous server mode is known',
+      settings: 'continuousInvocation: false, containerConcurrency: null,',
+      deployedMode: 'continuous',
+      listFailure: 'client',
+    },
+    {
+      name: 'server listing fails and concurrency needs the deployed mode',
+      settings: 'continuousInvocation: false, containerConcurrency: null,',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      field: '/executionMode',
+    },
+    {
+      name: 'server listing fails and background execution needs the deployed mode',
+      settings: 'continuousInvocation: false, serverSideAsync: true,',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      field: '/executionMode',
+    },
   ];
 
-  for (const { name, settings, deployedMode } of cases) {
+  for (const {
+    name,
+    settings,
+    deployedMode,
+    field = '/containerConcurrency',
+    listFailure,
+  } of cases) {
     await t.test(name, async t => {
       const f = fixture(t, adapterSource(settings));
       f.setDeployed(deployedMode !== undefined);
       f.remote.executionMode = deployedMode;
+      if (listFailure) f.listStatus[listFailure] = 429;
+      const dynamicArgs: PushDynamicArgs = listFailure
+        ? { ...f.args, seedFrom: 'none', seeds: [functionKey] }
+        : f.args;
       await assert.rejects(
         syncFunctions(f.client, createSummary().functions, [], false, false, {
           detectOrphans: false,
         }),
         (error: unknown) =>
           error instanceof ValidationFailedError &&
-          error.errors.some(issue => issue.path === '/containerConcurrency')
+          error.errors.some(issue => issue.path === field)
       );
       assert.deepEqual(
-        await planPushDynamic(f.args, f.context, { detectOrphans: false }),
+        await planPushDynamic(dynamicArgs, f.context, { detectOrphans: false }),
         { kind: 'exit', exitCode: 1 }
       );
       assert.equal(f.calls.length, 0);
     });
   }
+});
+
+test('both pushes can plan request-only settings for an explicit request function when server listing fails', async t => {
+  const f = fixture(
+    t,
+    adapterSource(
+      "executionMode: 'request', continuousInvocation: false, containerConcurrency: null,"
+    )
+  );
+  f.listStatus.server = 429;
+  const summary = createSummary().functions;
+  await syncFunctions(f.client, summary, [], false, false, {
+    detectOrphans: false,
+    dryRun: true,
+  });
+  assert.equal(summary.planned, 1);
+
+  const plan = await planPushDynamic(
+    { ...f.args, dryRun: true, seedFrom: 'none', seeds: [functionKey] },
+    f.context,
+    { detectOrphans: false }
+  );
+  assert.equal(plan.kind, 'plan');
+  if (plan.kind === 'plan') assert.deepEqual(plan.plan.order, [functionKey]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('dynamic push binds the validated request mode in the SDK deployment', async t => {
+  const f = fixture(
+    t,
+    adapterSource('continuousInvocation: false, containerConcurrency: null,')
+  );
+  f.remote.executionMode = 'request';
+  const args: PushDynamicArgs = {
+    ...f.args,
+    seedFrom: 'none',
+    seeds: [functionKey],
+  };
+  const result = await planPushDynamic(args, f.context, {
+    detectOrphans: false,
+  });
+  if (result.kind !== 'plan') throw new Error('Expected plan');
+  assert.equal(
+    getServerFunctionDeploymentPlan(f.file).executionMode,
+    'request'
+  );
+
+  // The gateway rejects an explicit request deployment after the mode changes.
+  f.remote.executionMode = 'continuous';
+  f.outcomes.deployCode = 1;
+  f.outcomes.output =
+    'ERROR: Stop the continuous lifecycle before changing execution mode.';
+  const summary = createSummary().functions;
+  await executePushDynamicPlan(
+    result.plan,
+    args,
+    f.context,
+    summary,
+    [],
+    false
+  );
+  assert.equal(summary.failed, 1);
+  assert.equal(f.calls.length, 1);
+  const { args: sdkArgs } = f.calls[0];
+  const firstFlag = sdkArgs.indexOf('--server');
+  assert.deepEqual(sdkArgs.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'request',
+    '--continuous-invocation',
+    'false',
+  ]);
 });
 
 test('an SDK that rejects execution flags fails without a second deployment attempt', async t => {
