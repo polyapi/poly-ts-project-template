@@ -783,6 +783,14 @@ listener (`false`), the runtime calls the handler without arguments after
 (`true`) has `ENVIRONMENT` visibility and receives calls after `start` resolves.
 Both return `{ outcome: 'drained' | 'uncertain' }` from `stop`. Continuous
 execution requires the Node/Knative runtime and cannot use `serverSideAsync: true`.
+Omit `containerConcurrency` from a continuous function's `polyConfig`.
+Flow rejects both numeric overrides and `null` before deploying.
+
+When converting an existing request function, turn off **Run in Background**
+in Canopy or through a separate settings update while the function is still
+in request mode. Verify the saved `serverSideAsync` is `false`, then deploy
+with `executionMode: 'continuous'`. The gateway checks the saved setting
+before Flow can apply its post-deploy updates.
 
 Both `push` and `push-dynamic` pass the declared settings to `poly function add`.
 Changing either setting can trigger a source redeploy even when the TypeScript

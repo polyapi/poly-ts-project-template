@@ -136,6 +136,7 @@ interface RemoteFunctionInfo {
   context: string;
   alwaysOn: boolean;
   cachePolyLibrary: boolean;
+  executionMode?: unknown;
   revision?: number;
   logsEnabled?: boolean;
 }
@@ -282,6 +283,7 @@ async function fetchRemoteInventory(
       context: remote.context,
       alwaysOn: remote.alwaysOn === true,
       cachePolyLibrary: remote.cachePolyLibrary === true,
+      executionMode: remote.executionMode,
       revision:
         typeof remote.revision === 'number' ? remote.revision : undefined,
       logsEnabled:
@@ -990,7 +992,8 @@ export async function planPushDynamic(
       continue;
     }
     try {
-      validateFunctionArtifact(file);
+      const deployed = inventory?.get(remoteKey(file.type, key));
+      validateFunctionArtifact(file, false, deployed?.executionMode);
       validateNamespace(file.metadata.context, 'Function', file.metadata.name);
     } catch (error) {
       logger.error(`  ${key}: ${(error as Error).message}`);

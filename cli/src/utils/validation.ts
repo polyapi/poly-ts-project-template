@@ -233,7 +233,8 @@ export function validateWebhookArtifact(
  */
 export function validateFunctionArtifact(
   { metadata, tsFilePath, type }: FunctionFile,
-  skipInvalid: boolean = false
+  skipInvalid: boolean = false,
+  deployedExecutionMode?: unknown
 ): boolean {
   return validateAndLog(
     FunctionArtifactSchema,
@@ -266,6 +267,17 @@ export function validateFunctionArtifact(
         errors.push({
           path: '/serverSideAsync',
           message: 'Continuous execution cannot use serverSideAsync: true.',
+        });
+      }
+      if (
+        metadata.containerConcurrency !== undefined &&
+        ((executionMode ?? deployedExecutionMode) === 'continuous' ||
+          continuousInvocation === true)
+      ) {
+        errors.push({
+          path: '/containerConcurrency',
+          message:
+            'Continuous functions do not support containerConcurrency. Remove this setting from polyConfig.',
         });
       }
       if (

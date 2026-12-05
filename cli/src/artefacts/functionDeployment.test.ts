@@ -24,6 +24,7 @@ import type { paths } from '../sdk/schema';
 import { createSummary } from '../types/summary';
 import * as deploymentConfig from '../utils/deploymentConfig';
 import { getServerFunctionDeploymentPlan } from '../utils/serverFunctionDeployment';
+import { ValidationFailedError } from '../utils/validation';
 import * as functions from './functions';
 import { addFunction, findFunctionFiles, syncFunctions } from './functions';
 
@@ -269,6 +270,47 @@ test('explicit request settings match legacy readbacks without runtime fields', 
   });
   assert.equal(summary.skipped, 1);
   assert.equal(f.calls.length, 0);
+});
+
+test('both push modes reject request concurrency before a continuous deployment', async t => {
+  const cases = [
+    {
+      name: 'explicit continuous mode with a numeric override',
+      settings: "executionMode: 'continuous', containerConcurrency: 4,",
+      deployedMode: undefined,
+    },
+    {
+      name: 'explicit continuous mode with a null override',
+      settings: "executionMode: 'continuous', containerConcurrency: null,",
+      deployedMode: undefined,
+    },
+    {
+      name: 'continuous mode inherited from the existing function',
+      settings: 'containerConcurrency: 4,',
+      deployedMode: 'continuous',
+    },
+  ];
+
+  for (const { name, settings, deployedMode } of cases) {
+    await t.test(name, async t => {
+      const f = fixture(t, adapterSource(settings));
+      f.setDeployed(deployedMode !== undefined);
+      f.remote.executionMode = deployedMode;
+      await assert.rejects(
+        syncFunctions(f.client, createSummary().functions, [], false, false, {
+          detectOrphans: false,
+        }),
+        (error: unknown) =>
+          error instanceof ValidationFailedError &&
+          error.errors.some(issue => issue.path === '/containerConcurrency')
+      );
+      assert.deepEqual(
+        await planPushDynamic(f.args, f.context, { detectOrphans: false }),
+        { kind: 'exit', exitCode: 1 }
+      );
+      assert.equal(f.calls.length, 0);
+    });
+  }
 });
 
 test('an SDK that rejects execution flags fails without a second deployment attempt', async t => {

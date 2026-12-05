@@ -127,6 +127,7 @@ type ExistingFunctionRecord = {
   name: string;
   context: string;
   _functionType: 'client' | 'server';
+  executionMode?: unknown;
 };
 
 type FunctionSyncDecision =
@@ -1472,11 +1473,14 @@ export async function syncFunctions(
   log.info(chalk.blue('Comparing local function payloads with API...'));
   for (const func of sortedFunctions) {
     const { name, context } = func.metadata;
+    const existing = existingFunctionsByKey.get(
+      getFunctionKey(func.type, name, context)
+    );
     const typeLabel = func.type === 'server' ? 'server' : 'client';
     log.info(chalk.dim(`  → ${name} [${typeLabel}] (${context})`));
 
     // Validate artifact structure before syncing
-    if (!validateFunctionArtifact(func, skipInvalid)) {
+    if (!validateFunctionArtifact(func, skipInvalid, existing?.executionMode)) {
       log.info(chalk.red('    [FAIL] Validation failed'));
       summary.failed++;
       continue;
@@ -1500,7 +1504,7 @@ export async function syncFunctions(
       decision = await decideFunctionSyncAction(
         client,
         func,
-        existingFunctionsByKey.get(getFunctionKey(func.type, name, context)),
+        existing,
         options.force
       );
     } catch (error) {
@@ -1513,9 +1517,6 @@ export async function syncFunctions(
         'Failed to compare function payload; falling back to deploy'
       );
       log.info(warningColor('    [WARN] Compare failed, deploying'));
-      const existing = existingFunctionsByKey.get(
-        getFunctionKey(func.type, name, context)
-      );
       decision = {
         action: existing ? 'update' : 'create',
         settings: getServerFunctionSettingsPatch(func, null),
