@@ -31,6 +31,8 @@ export interface FunctionFile {
     generateContexts?: string[];
     executionApiKey?: string;
     cachePolyLibrary?: boolean;
+    executionMode?: 'request' | 'continuous';
+    continuousInvocation?: boolean;
     /** Server functions only: "Run in Background" (202 + execution ID). */
     serverSideAsync?: boolean;
     /** Server functions only: concurrent requests per replica; null = no override. */

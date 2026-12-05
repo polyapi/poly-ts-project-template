@@ -763,6 +763,64 @@ When comparing AI Function and MCP server tools, Flow ignores fields the
 platform adds, but compares each `hardcoded` value whole: removing a property
 from a JSON value, or an entry from an array, updates the deployed binding.
 
+### Always Active server functions
+
+Declare execution settings in the server function's inline `polyConfig`:
+
+```ts
+export const polyConfig = {
+  name: 'watchOrders',
+  context: 'example.orders',
+  description: 'Watches for incoming orders.',
+  executionMode: 'continuous',
+  continuousInvocation: false,
+};
+```
+
+Attach `continuous.start` and `continuous.stop` to the named handler. For a
+listener (`false`), the runtime calls the handler without arguments after
+`start` resolves. The handler stays pending while listening. A callable worker
+(`true`) has `ENVIRONMENT` visibility and receives calls after `start` resolves.
+Both return `{ outcome: 'drained' | 'uncertain' }` from `stop`. Continuous
+execution requires the Node/Knative runtime and cannot use `serverSideAsync: true`.
+Omit `containerConcurrency` from a continuous function's `polyConfig`.
+Flow rejects both numeric overrides and `null` before deploying.
+
+When converting an existing request function, turn off **Run in Background**
+in Canopy or through a separate settings update while the function is still
+in request mode. Verify the saved `serverSideAsync` is `false`, then deploy
+with `executionMode: 'continuous'`. The gateway checks the saved setting
+before Flow can apply its post-deploy updates.
+
+Both `push` and `push-dynamic` pass the declared settings to `poly function add`.
+Changing either setting can trigger a source redeploy even when the TypeScript
+matches. The gateway defaults new functions to `'request'` and `false` and
+preserves omitted fields on updates. If you set `continuousInvocation: true`
+without setting `executionMode`, the existing function must already be continuous.
+If `continuousInvocation: false` is paired with request-only settings and Flow
+cannot verify the inherited mode, restore access to the server function list
+or declare `executionMode: 'request'` for a request-mode function. Flow passes
+the verified request mode explicitly when deploying this combination so a
+concurrent conversion to continuous mode causes the deploy to be rejected.
+
+The earliest verified SDK source carrying both CLI flags is the
+[`polyapi` 0.28.7 candidate](https://github.com/polyapi/polyapi-typescript/commit/26834f8f580ce1694e65fbc437ea1a339ad45207).
+Before deploying, select a published workflow SDK that includes this support.
+Its `poly function add --help` must list `--execution-mode` and
+`--continuous-invocation`. Flow reports an unsupported SDK when the CLI rejects
+these flags.
+
+The target gateway must support Always Active, and a super-admin deployer is
+required to change the execution settings. The first continuous deployment also
+requires an execution API key for the target environment. For `push`, use an
+environment reference such as `executionApiKey: '{{SFX_EXECUTION_API_KEY}}'` in
+`polyConfig`. `push-dynamic` can also use `--execution-api-key` or
+`FLOW_EXECUTION_API_KEY`. Existing production overrides still take precedence.
+After deployment, verify the compiled JavaScript, current revision readiness,
+pod and restart state, and fresh revision-scoped startup logs. Check that the
+log window covers startup and read the continuous function status to confirm
+business readiness. [Gateway lifecycle contract](https://github.com/polyapi/poly-alpha/blob/bd98b7ad3591b7fc008c12480121586459bfdc46/src/function/continuous/README.md#L8-L76)
+
 ## MCP servers
 
 An MCP server exposes selected PolyAPI functions as tools to MCP clients such as
