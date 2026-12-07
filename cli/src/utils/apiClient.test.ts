@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import readline from 'node:readline/promises';
 import test, { afterEach, beforeEach, type TestContext } from 'node:test';
+import { logger } from './logger';
 
 let restoreTestState: () => void;
 
@@ -93,6 +94,34 @@ test('OTP-enabled reads do not require an interactive terminal', async t => {
 
   assert.equal(requests.length, 1);
   assert.equal(requests[0].headers.has('x-otp'), false);
+});
+
+test('verbose HTTP diagnostics leave the API error available to its caller', async t => {
+  const error = {
+    message: ['description must be a string', 'unrecognized synthetic value'],
+  };
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json(error, { status: 400 })
+  );
+  const level = logger.level;
+  logger.level = 'debug';
+  t.after(() => {
+    logger.level = level;
+  });
+  const details: string[] = [];
+  t.mock.method(logger, 'debug', (message: string) => details.push(message));
+  const { createPolyApiClient } = loadApiClient();
+
+  const regular = await createPolyApiClient().GET('/variables', {});
+  assert.deepEqual(regular.error, error);
+  assert.deepEqual(details, []);
+
+  const verbose = await createPolyApiClient(true).GET('/variables', {});
+  assert.deepEqual(verbose.error, error);
+  assert.deepEqual(details, [
+    '    [DETAIL] GET /variables → HTTP 400 Bad Request',
+    '    [DETAIL] description must be a string',
+  ]);
 });
 
 test('write methods attach x-otp and concurrent writes share one hidden prompt', async t => {

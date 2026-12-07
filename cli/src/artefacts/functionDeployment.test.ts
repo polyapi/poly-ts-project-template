@@ -23,6 +23,8 @@ import {
 import type { paths } from '../sdk/schema';
 import { createSummary } from '../types/summary';
 import * as deploymentConfig from '../utils/deploymentConfig';
+import { logger } from '../utils/logger';
+import * as pushDiagnostics from '../utils/pushDiagnostics';
 import { getServerFunctionDeploymentPlan } from '../utils/serverFunctionDeployment';
 import { ValidationFailedError } from '../utils/validation';
 import * as functions from './functions';
@@ -234,6 +236,20 @@ test('deployments without hooks do not require a function ID in SDK output', asy
 test('normal push redeploys when only execution mode differs', async t => {
   const f = fixture(t, continuousSource(false));
   f.remote.image = 'db2-runtime:v2';
+  const previousLevel = logger.level;
+  logger.level = 'debug';
+  t.after(() => {
+    logger.level = previousLevel;
+  });
+  const messages: string[] = [];
+  t.mock.method(
+    pushDiagnostics,
+    'logPushDetail',
+    (_log: unknown, message: string) => {
+      messages.push(message);
+    }
+  );
+  const comparison = t.mock.method(pushDiagnostics, 'logPushComparison');
   const run = async (dryRun: boolean) => {
     const summary = createSummary().functions;
     await syncFunctions(f.client, summary, [], false, false, {
@@ -245,6 +261,12 @@ test('normal push redeploys when only execution mode differs', async t => {
 
   assert.equal((await run(true)).planned, 1);
   assert.equal(f.calls.length, 0);
+  assert.ok(
+    messages.includes(
+      'Server function execution settings differ from the target.'
+    )
+  );
+  assert.equal(comparison.mock.callCount(), 0);
   assert.equal((await run(false)).updated, 1);
   const [deploy] = f.calls;
   const firstFlag = deploy.args.indexOf('--server');
@@ -258,8 +280,18 @@ test('normal push redeploys when only execution mode differs', async t => {
 
   f.remote.executionMode = 'continuous';
   assert.equal((await run(true)).skipped, 1);
+  assert.ok(
+    messages.includes('Function payload and settings match the target.')
+  );
   f.remote.continuousInvocation = true;
   assert.equal((await run(true)).planned, 1);
+  assert.equal(
+    messages.filter(
+      message =>
+        message === 'Server function execution settings differ from the target.'
+    ).length,
+    3
+  );
 });
 
 test('explicit request settings match legacy readbacks without runtime fields', async t => {
@@ -626,10 +658,18 @@ test('dynamic push seeds invocation-only drift and deploys callable continuous f
 test('dynamic JSON plans expose the image and hook presence without shell commands', async t => {
   const f = fixture(t, continuousSource(false));
   let output = '';
-  t.mock.method(process.stdout, 'write', (chunk: string) => {
-    output += chunk;
-    return true;
-  });
+  const writeStdout = process.stdout.write.bind(process.stdout);
+  t.mock.method(
+    process.stdout,
+    'write',
+    (...args: Parameters<typeof process.stdout.write>) => {
+      const [chunk] = args;
+      // Node's isolated test runner sends binary reports through stdout.
+      if (typeof chunk !== 'string') return writeStdout(...args);
+      output += chunk;
+      return true;
+    }
+  );
   await planPushDynamic({ ...f.args, dryRun: true, json: true }, f.context, {
     detectOrphans: false,
   });

@@ -27,6 +27,7 @@ import {
   matchesAnyRequiredNamespace,
 } from '../utils/namespace';
 import { buildChangedFieldsPayload } from '../utils/payloadComparison';
+import { logChangedFields, logPushDetail } from '../utils/pushDiagnostics';
 import { validateMcpServerArtifact } from '../utils/validation';
 import {
   getReferenceableFunctions,
@@ -543,10 +544,19 @@ export async function syncMcpServers(
       continue;
     }
     if (plan.action === 'noop') {
+      logPushDetail(log, 'Compared fields match the target.');
       log.info(chalk.gray('    [SKIP] Unchanged'));
       await logMcpUrl(client, plan.remote);
       summary.skipped++;
       continue;
+    }
+    if (plan.action === 'create') {
+      logPushDetail(
+        log,
+        'No MCP server with the local name exists in the target.'
+      );
+    } else {
+      logChangedFields(log, Object.keys(plan.payload));
     }
     if (options.dryRun) {
       log.info(

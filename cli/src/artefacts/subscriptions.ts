@@ -29,6 +29,7 @@ import {
   areComparisonPayloadsEqual,
   projectRemoteValue,
 } from '../utils/payloadComparison';
+import { logPushDetail } from '../utils/pushDiagnostics';
 import { validateGraphQLSubscriptionArtifact } from '../utils/validation';
 import { getReferenceableServerFunctions } from './references';
 import { getExistingVariables } from './variables';
@@ -686,6 +687,10 @@ async function postGraphQLSubscription(
 
       if (plan.structuralChanges.length === 0) {
         if (Object.keys(plan.patch).length === 0) {
+          logPushDetail(
+            log,
+            'Comparable subscription fields match the target.'
+          );
           return 'unchanged';
         }
         log.info(
@@ -705,6 +710,10 @@ async function postGraphQLSubscription(
         return patched ? 'updated' : 'failed';
       }
 
+      logPushDetail(
+        log,
+        `Recreation required for changes to: ${plan.structuralChanges.join(', ')}`
+      );
       if (!force) {
         log.warn(
           {
@@ -738,6 +747,7 @@ async function postGraphQLSubscription(
         subscriptionContext
       );
       if (!confirmed) {
+        logPushDetail(log, 'Subscription recreation was not confirmed.');
         return 'noop';
       }
 
@@ -765,6 +775,7 @@ async function postGraphQLSubscription(
       return created ? 'recreated' : 'failed';
     }
 
+    logPushDetail(log, 'No matching subscription exists in the target.');
     if (dryRun) {
       return 'created';
     }

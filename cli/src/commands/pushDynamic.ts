@@ -73,6 +73,7 @@ import {
   validateNamespace,
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
+import { logPushDetail } from '../utils/pushDiagnostics';
 import {
   getServerFunctionDeployment,
   getServerFunctionDeploymentPlan,
@@ -1253,6 +1254,16 @@ export async function planPushDynamic(
     orphans.push(...included);
   }
 
+  const unchanged = [...comparedKeys].filter(key => !deploySet.has(key));
+  if (args.verbose) {
+    for (const key of unchanged) {
+      logPushDetail(
+        logger,
+        `${key}: matched the comparison source and is outside the deployment plan.`
+      );
+    }
+  }
+
   return {
     kind: 'plan',
     plan: {
@@ -1265,7 +1276,7 @@ export async function planPushDynamic(
       filesByKey,
       inventory,
       flagExecutionApiKey,
-      unchanged: [...comparedKeys].filter(key => !deploySet.has(key)).length,
+      unchanged: unchanged.length,
       orphans,
     },
   };
@@ -1427,6 +1438,18 @@ export async function executePushDynamicPlan(
         `  → [${index + 1}/${order.length}] ${key} [${typeLabel(node.type)}]`
       )
     );
+    if (args.verbose) {
+      const seed = seedByKey.get(key);
+      const caller = plan.closure.nodes.get(key);
+      if (seed) {
+        logPushDetail(logger, seed.detail);
+      } else if (caller?.via.length) {
+        logPushDetail(
+          logger,
+          `Included through dependency on ${caller.via.join(', ')}.`
+        );
+      }
+    }
     let result = await addFunction(file, plan.flagExecutionApiKey);
     // serverSideAsync and containerConcurrency are not `poly function add`
     // options: apply the declared values with a PATCH after the deploy.

@@ -17,6 +17,11 @@ import {
   createLogger,
   warningColor,
 } from '../utils/logger';
+import {
+  logPushApiFailure,
+  logPushComparison,
+  logPushDetail,
+} from '../utils/pushDiagnostics';
 
 type FindCanopyFileOptions = WalkDirOptions;
 
@@ -346,6 +351,10 @@ async function createApplication(
     }
   }
 
+  logPushApiFailure(log, 'POST /applications', response.status, response.data);
+  if (response.status >= 200 && response.status < 300) {
+    logPushDetail(log, 'Expected HTTP 201 with an application ID.');
+  }
   return null;
 }
 
@@ -450,6 +459,10 @@ export async function syncCanopy(
 
       if (!resolvedId) {
         log.info(`  → ${name} (${subpath}) — not found remotely`);
+        logPushDetail(
+          log,
+          'No existing application matched the local identity.'
+        );
 
         if (options.dryRun) {
           summary.planned++;
@@ -510,15 +523,23 @@ export async function syncCanopy(
 
       // 404 means the app exists but has no config yet — treat as empty.
       const remoteConfigMissing = remoteConfigResponse.status === 404;
+      const remoteDescription = applications.find(
+        app => app.id === appId
+      )?.description;
       const descriptionUnchanged =
-        description === undefined ||
-        applications.find(app => app.id === appId)?.description === description;
+        description === undefined || remoteDescription === description;
 
       if (
         !remoteConfigMissing &&
         (remoteConfigResponse.status < 200 ||
           remoteConfigResponse.status >= 300)
       ) {
+        logPushApiFailure(
+          log,
+          'GET /applications/{id}/config',
+          remoteConfigResponse.status,
+          remoteConfigResponse.data
+        );
         summary.failed++;
         log.info(
           chalk.red(
@@ -528,11 +549,17 @@ export async function syncCanopy(
         continue;
       }
 
-      if (!remoteConfigMissing) {
+      if (remoteConfigMissing) {
+        logPushDetail(log, 'The application exists and has no remote config.');
+      } else {
         const comparableRemoteConfig = projectRemoteToLocalShape(
           config,
           remoteConfigResponse.data
         );
+        logPushComparison(log, config, comparableRemoteConfig, !!options.force);
+        if (!descriptionUnchanged) {
+          logPushDetail(log, 'Application description differs.');
+        }
 
         if (
           !options.force &&
@@ -589,6 +616,14 @@ export async function syncCanopy(
         summary.updated++;
         log.info(chalk.green('    [OK] Updated'));
       } else {
+        logPushApiFailure(
+          log,
+          remoteConfigMissing || !descriptionUnchanged
+            ? 'PATCH /applications/{id}'
+            : 'PUT /applications/{id}/config',
+          updateResponse.status,
+          updateResponse.data
+        );
         summary.failed++;
         log.info(
           chalk.red(

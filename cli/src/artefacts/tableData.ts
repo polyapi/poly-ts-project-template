@@ -1448,6 +1448,7 @@ async function applyTableDataPlan(
 
 export interface SyncTableDataOptions {
   dryRun?: boolean;
+  verbose?: boolean;
   /**
    * Overwrite rows changed in their table after their data file
    * (--force-table-data; plain --force leaves table rows alone).
@@ -1770,6 +1771,13 @@ async function syncTableDataSet(
     keep,
   });
   reportPlan(plan, set, options, report, pruneRefusal);
+  if (options.verbose && plan.unchanged > 0) {
+    report.info(
+      chalk.gray(
+        `    [DETAIL] ${plan.unchanged} row(s) matched the target on all managed columns.`
+      )
+    );
+  }
   summary.skipped += plan.unchanged;
   summary.blocked += plan.blocked.length;
 
