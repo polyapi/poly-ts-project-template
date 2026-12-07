@@ -260,13 +260,22 @@ export function validateFunctionArtifact(
         }
         return errors;
       }
-      if (executionMode === 'request' && continuousInvocation === true) {
-        errors.push({
-          path: '/continuousInvocation',
-          message: 'continuousInvocation: true requires continuous execution.',
-        });
-      }
       const effectiveMode = executionMode ?? deployedExecutionMode;
+      if (continuousInvocation === true && effectiveMode !== undefined) {
+        if (effectiveMode === 'request') {
+          errors.push({
+            path: '/continuousInvocation',
+            message:
+              'continuousInvocation: true requires continuous execution.',
+          });
+        } else if (effectiveMode !== 'continuous') {
+          errors.push({
+            path: '/executionMode',
+            message:
+              'Cannot verify the deployed execution mode for continuousInvocation: true. Retry when the server function list is available, or declare executionMode: continuous.',
+          });
+        }
+      }
       const background = metadata.serverSideAsync === true;
       const concurrency = metadata.containerConcurrency !== undefined;
       if (effectiveMode === 'continuous' || continuousInvocation === true) {

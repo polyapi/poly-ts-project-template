@@ -26,7 +26,10 @@ import * as deploymentConfig from '../utils/deploymentConfig';
 import { logger } from '../utils/logger';
 import * as pushDiagnostics from '../utils/pushDiagnostics';
 import { getServerFunctionDeploymentPlan } from '../utils/serverFunctionDeployment';
-import { ValidationFailedError } from '../utils/validation';
+import {
+  ValidationFailedError,
+  validateFunctionArtifact,
+} from '../utils/validation';
 import * as functions from './functions';
 import { addFunction, findFunctionFiles, syncFunctions } from './functions';
 
@@ -415,6 +418,105 @@ test('both pushes can plan request-only settings for an explicit request functio
   assert.equal(plan.kind, 'plan');
   if (plan.kind === 'plan') assert.deepEqual(plan.plan.order, [functionKey]);
   assert.equal(f.calls.length, 0);
+});
+
+test('both push modes require continuous execution for callable-only settings', async t => {
+  const cases: Array<{
+    name: string;
+    deployedMode?: string;
+    absent?: boolean;
+    listFailure?: 'server' | 'client';
+    explicitContinuous?: boolean;
+    invalidField?: string;
+  }> = [
+    {
+      name: 'existing request function',
+      deployedMode: 'request',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'existing function with legacy defaults',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'new function defaults to request',
+      absent: true,
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'request function even when the client list is unavailable',
+      deployedMode: 'request',
+      listFailure: 'client',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'server list unavailable',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      invalidField: '/executionMode',
+    },
+    { name: 'inherited continuous mode', deployedMode: 'continuous' },
+    {
+      name: 'inherited continuous mode with unavailable client list',
+      deployedMode: 'continuous',
+      listFailure: 'client',
+    },
+    {
+      name: 'explicit continuous mode with unavailable server list',
+      listFailure: 'server',
+      explicitContinuous: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async t => {
+      const f = fixture(
+        t,
+        scenario.explicitContinuous
+          ? continuousSource(true)
+          : adapterSource('continuousInvocation: true,')
+      );
+      f.setDeployed(!scenario.absent);
+      f.remote.executionMode = scenario.deployedMode;
+      f.remote.image = 'db2-runtime:v2';
+      if (scenario.listFailure) f.listStatus[scenario.listFailure] = 429;
+      // Source-only validation cannot know whether the target is continuous.
+      assert.equal(validateFunctionArtifact(f.file), true);
+      const args: PushDynamicArgs = scenario.listFailure
+        ? { ...f.args, seedFrom: 'none', seeds: [functionKey] }
+        : f.args;
+      const sync = async (dryRun: boolean) => {
+        const summary = createSummary().functions;
+        await syncFunctions(f.client, summary, [], false, false, {
+          detectOrphans: false,
+          dryRun,
+        });
+        return summary;
+      };
+      if (scenario.invalidField) {
+        for (const dryRun of [true, false]) {
+          await assert.rejects(
+            sync(dryRun),
+            (error: unknown) =>
+              error instanceof ValidationFailedError &&
+              error.errors.some(issue => issue.path === scenario.invalidField)
+          );
+        }
+        assert.deepEqual(
+          await planPushDynamic(args, f.context, { detectOrphans: false }),
+          { kind: 'exit', exitCode: 1 }
+        );
+      } else {
+        assert.equal((await sync(true)).planned, 1);
+        const result = await planPushDynamic(args, f.context, {
+          detectOrphans: false,
+        });
+        if (result.kind !== 'plan') throw new Error('Expected plan');
+        assert.deepEqual(result.plan.order, [functionKey]);
+      }
+      assert.equal(f.calls.length, 0);
+    });
+  }
 });
 
 test('dynamic push binds the validated request mode in the SDK deployment', async t => {

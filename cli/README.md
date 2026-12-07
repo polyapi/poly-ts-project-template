@@ -805,7 +805,9 @@ Both `push` and `push-dynamic` pass the declared settings to `poly function add`
 Changing either setting can trigger a source redeploy even when the TypeScript
 matches. The gateway defaults new functions to `'request'` and `false` and
 preserves omitted fields on updates. If you set `continuousInvocation: true`
-without setting `executionMode`, the existing function must already be continuous.
+without setting `executionMode`, the existing function must already be continuous
+and Flow must be able to verify its mode. Otherwise restore access to the
+server function list or explicitly declare `executionMode: 'continuous'`.
 If `continuousInvocation: false` is paired with request-only settings and Flow
 cannot verify the inherited mode, restore access to the server function list
 or declare `executionMode: 'request'` for a request-mode function. Flow passes
