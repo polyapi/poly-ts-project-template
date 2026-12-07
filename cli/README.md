@@ -795,11 +795,12 @@ execution requires the Node/Knative runtime and cannot use `serverSideAsync: tru
 Omit `containerConcurrency` from a continuous function's `polyConfig`.
 Flow rejects both numeric overrides and `null` before deploying.
 
-When converting an existing request function, turn off **Run in Background**
-in Canopy or through a separate settings update while the function is still
-in request mode. Verify the saved `serverSideAsync` is `false`, then deploy
-with `executionMode: 'continuous'`. The gateway checks the saved setting
-before Flow can apply its post-deploy updates.
+The initial Always Active gateway supports creating new continuous functions
+and redeploying existing continuous functions. It rejects in-place conversion
+of an existing request function to continuous execution. Do not change
+**Run in Background** (`serverSideAsync`) or delete an existing request function
+to attempt a conversion. Such a migration requires a separately verified
+gateway migration procedure.
 
 Both `push` and `push-dynamic` pass the declared settings to `poly function add`.
 Changing either setting can trigger a source redeploy even when the TypeScript

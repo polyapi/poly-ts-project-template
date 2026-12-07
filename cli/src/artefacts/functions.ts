@@ -1251,9 +1251,8 @@ export async function addFunction(
         effectiveExecutionApiKey
           ? output.split(effectiveExecutionApiKey).join('[redacted]')
           : output;
-      const safeStdout = redactExecutionKey(stdout);
-      const safeStderr = redactExecutionKey(stderr);
-      const output = `${safeStdout}\n${safeStderr}`;
+      // Mask credentials only for diagnostics, not SDK failure classification.
+      const output = `${stdout}\n${stderr}`;
       const cliFailure = extractCliFailure(output);
 
       if (
@@ -1296,9 +1295,10 @@ export async function addFunction(
           {
             name,
             code,
-            cliFailure,
-            stderr: safeStderr.trim(),
-            stdout: safeStdout.trim(),
+            cliFailure:
+              cliFailure === null ? null : redactExecutionKey(cliFailure),
+            stderr: redactExecutionKey(stderr).trim(),
+            stdout: redactExecutionKey(stdout).trim(),
           },
           'Function add failed'
         );

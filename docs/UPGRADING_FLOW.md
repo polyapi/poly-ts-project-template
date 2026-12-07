@@ -130,9 +130,11 @@ workflow SDK that supports both deployment flags (verified in the `polyapi`
 execution settings requires a super-admin deployer; the first continuous
 deployment requires an execution API key for the target environment.
 
-When converting a request function, disable **Run in Background** while it is
-still in request mode and verify `serverSideAsync` is `false` before deploying
-it as continuous. Remove `containerConcurrency` from its `polyConfig`. See
+The initial Always Active gateway does not support in-place conversion of
+existing request functions. Preserve their **Run in Background** settings and
+do not delete them to attempt a conversion. Migration requires a separately
+verified procedure. New continuous functions must omit `containerConcurrency`
+and cannot use `serverSideAsync: true`. See
 [Always Active server functions](../cli/README.md#always-active-server-functions)
 for compatibility, configuration, and deployment verification requirements.
 

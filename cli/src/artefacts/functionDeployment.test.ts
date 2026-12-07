@@ -575,6 +575,46 @@ test('an SDK that rejects execution flags fails without a second deployment atte
   assert.equal(f.calls.length, 1);
 });
 
+test('both push modes classify SDK failures before masking execution-key output', async t => {
+  for (const mode of ['normal', 'dynamic']) {
+    await t.test(mode, async t => {
+      const f = fixture(
+        t,
+        adapterSource(
+          "executionMode: 'continuous', continuousInvocation: false, executionApiKey: 'ERROR',"
+        )
+      );
+      delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
+      delete process.env.FLOW_EXECUTION_API_KEY;
+      // The SDK may emit a semantic validation error and return normally.
+      f.outcomes.deployCode = 0;
+      f.outcomes.output = 'ERROR: Invalid execution API key';
+      const summary = createSummary().functions;
+      if (mode === 'normal') {
+        await syncFunctions(f.client, summary, [], false, false, {
+          detectOrphans: false,
+        });
+      } else {
+        const result = await planPushDynamic(f.args, f.context, {
+          detectOrphans: false,
+        });
+        if (result.kind !== 'plan') throw new Error('Expected plan');
+        await executePushDynamicPlan(
+          result.plan,
+          f.args,
+          f.context,
+          summary,
+          [],
+          false
+        );
+      }
+      assert.equal(summary.failed, 1);
+      assert.equal(summary.updated, 0);
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});
+
 test('failed deployments and missing IDs never run hooks; hook failures fail the operation', async t => {
   const f = fixture(t);
   f.outcomes.deployCode = 1;
