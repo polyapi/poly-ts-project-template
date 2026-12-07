@@ -25,6 +25,7 @@ import {
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
 import { areComparisonPayloadsEqual } from '../utils/payloadComparison';
+import { logPushComparison, logPushDetail } from '../utils/pushDiagnostics';
 import { validateSchemaArtifact } from '../utils/validation';
 
 type SchemaDto = components['schemas']['SchemaDto'];
@@ -198,14 +199,12 @@ async function postSchema(
         client,
         existingSchema.id
       );
-      if (
-        !force &&
-        schemaDetails &&
-        areComparisonPayloadsEqual(
-          payload,
-          buildRemoteSchemaPayload(payload, schemaDetails)
-        )
-      ) {
+      const remotePayload =
+        !force && schemaDetails
+          ? buildRemoteSchemaPayload(payload, schemaDetails)
+          : null;
+      logPushComparison(log, payload, remotePayload, force);
+      if (remotePayload && areComparisonPayloadsEqual(payload, remotePayload)) {
         return 'noop';
       }
 
@@ -243,6 +242,7 @@ async function postSchema(
         return 'updated';
       }
     } else {
+      logPushDetail(log, 'No matching resource exists in the target.');
       if (dryRun) {
         return 'created';
       }

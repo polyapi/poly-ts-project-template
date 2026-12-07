@@ -260,7 +260,7 @@ Usage:
   Options:
   --dry-run           Show planned actions without changing anything remotely
   --force             Update existing remote artifacts even when payload is unchanged; subscriptions prompt to delete/re-create
-  --verbose           Print debug logging while scanning and diffing
+  --verbose           Explain planned and actual results, including changed fields and API failures
   --delete-orphans    Delete remote artefacts that no longer exist locally
   --prune-table-data  Delete table rows that no table data file lists (otherwise they are only reported)
   --force-table-data  Overwrite table rows changed in their table after their data file (otherwise they are blocked)
@@ -1215,7 +1215,8 @@ Shared with push:
                       Required for existing OBSCURED variables; replacing protected values also
                       requires POLY_DEPLOY_UPDATE_EXISTING_SECRET_VARIABLES=true (default false).
   --delete-orphans, --prune-table-data, --force-table-data, --build-schema, --skip-invalid,
-  --show-config, --skip-generate, --verbose
+  --show-config, --skip-generate
+  --verbose           Explain planned and actual results, including changed fields and API failures
                       as for push
   --skip-validation   Bypass interactive confirmations only when its value is exactly
                       "${SKIP_VALIDATION_ACKNOWLEDGEMENT}" (as for push)
@@ -2097,7 +2098,7 @@ async function main(): Promise<void> {
     );
     logger.info('');
 
-    const client = createPolyApiClient();
+    const client = createPolyApiClient(cliArgs.verbose);
     const dynamicContext = {
       client,
       projectRoot,
@@ -2205,6 +2206,7 @@ async function main(): Promise<void> {
     if (cliArgs.enabledTypes.includes('table-data')) {
       await syncTableData(client, summary.tableData, {
         dryRun: cliArgs.dryRun,
+        verbose: cliArgs.verbose,
         forceTableData: cliArgs.forceTableData,
         prune: cliArgs.pruneTableData,
         pathFilters: cliArgs.pathFilters,

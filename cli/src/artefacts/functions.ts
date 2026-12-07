@@ -37,6 +37,11 @@ import {
 } from '../utils/namespace';
 import { filterOrphansByContext } from '../utils/orphans';
 import {
+  logChangedFields,
+  logPushComparison,
+  logPushDetail,
+} from '../utils/pushDiagnostics';
+import {
   getServerFunctionDeployment,
   getServerFunctionDeploymentPlan,
   parseDeployedFunctionId,
@@ -572,6 +577,7 @@ async function decideFunctionSyncAction(
   force: boolean = false
 ): Promise<FunctionSyncDecision> {
   if (!existingFunction) {
+    logPushDetail(log, 'No matching function exists in the target.');
     return {
       action: 'create',
       settings: getServerFunctionSettingsPatch(func, null),
@@ -579,6 +585,7 @@ async function decideFunctionSyncAction(
   }
 
   if (force) {
+    logPushDetail(log, '--force requested a function redeploy.');
     return {
       action: 'update',
       settings: getServerFunctionSettingsPatch(func, null, true),
@@ -593,6 +600,10 @@ async function decideFunctionSyncAction(
   );
 
   if (!remoteDetails) {
+    logPushDetail(
+      log,
+      'Remote function details were unavailable; redeploying.'
+    );
     return {
       action: 'update',
       settings: getServerFunctionSettingsPatch(func, null),
@@ -604,6 +615,14 @@ async function decideFunctionSyncAction(
   const settings = getServerFunctionSettingsPatch(func, remoteDetails);
 
   if (!areFunctionPayloadsEqual(localPayload, remotePayload)) {
+    if (log.isLevelEnabled('debug')) {
+      logPushComparison(
+        log,
+        normalizeComparisonPayload(localPayload),
+        normalizeComparisonPayload(remotePayload),
+        false
+      );
+    }
     // A code deploy drops the Knative containerConcurrency override while the
     // stored value survives, so re-apply every declared setting afterwards.
     return {
@@ -612,9 +631,13 @@ async function decideFunctionSyncAction(
       functionId: existingFunction.id,
     };
   }
-  return Object.keys(settings).length > 0
-    ? { action: 'settings', settings, functionId: existingFunction.id }
-    : { action: 'skip' };
+  const settingFields = Object.keys(settings);
+  if (settingFields.length) {
+    logChangedFields(log, settingFields);
+    return { action: 'settings', settings, functionId: existingFunction.id };
+  }
+  logPushDetail(log, 'Function payload and settings match the target.');
+  return { action: 'skip' };
 }
 
 function getPropertyName(propertyName: ts.PropertyName): string | null {

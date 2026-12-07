@@ -20,6 +20,7 @@ import {
   warningColor,
 } from '../utils/logger';
 import { areComparisonPayloadsEqual } from '../utils/payloadComparison';
+import { logPushComparison, logPushDetail } from '../utils/pushDiagnostics';
 import { validateJobArtifact } from '../utils/validation';
 import { getReferenceableServerFunctions } from './references';
 
@@ -199,14 +200,15 @@ export function normalizeJobComparisonPayload(
 
 export function isJobUnchanged(
   localPayload: Record<string, unknown>,
-  existingJob: any
+  existingJob: any,
+  verbose = false
 ): boolean {
-  return areComparisonPayloadsEqual(
-    normalizeJobComparisonPayload(localPayload),
-    normalizeJobComparisonPayload(
-      buildRemoteJobPayload(localPayload, existingJob)
-    )
+  const normalizedLocal = normalizeJobComparisonPayload(localPayload);
+  const normalizedRemote = normalizeJobComparisonPayload(
+    buildRemoteJobPayload(localPayload, existingJob)
   );
+  if (verbose) logPushComparison(log, normalizedLocal, normalizedRemote, false);
+  return areComparisonPayloadsEqual(normalizedLocal, normalizedRemote);
 }
 
 export function buildRemoteJobPayload(
@@ -265,9 +267,10 @@ async function syncJob(
   const payload = buildJobPayload(jobFile, resolvedFunctions);
 
   if (existingJob) {
-    if (
-      !force &&
-      isJobUnchanged(payload as Record<string, unknown>, existingJob)
+    if (force) {
+      logPushDetail(log, '--force requested an update of the existing job.');
+    } else if (
+      isJobUnchanged(payload as Record<string, unknown>, existingJob, true)
     ) {
       return 'noop';
     }
@@ -307,6 +310,7 @@ async function syncJob(
     }
   }
 
+  logPushDetail(log, 'No job with the local name exists in the target.');
   if (dryRun) {
     return 'created';
   }
