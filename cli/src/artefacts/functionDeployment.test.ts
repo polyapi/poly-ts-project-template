@@ -361,10 +361,18 @@ test('dynamic push stops subsequent functions after a hook fails', async t => {
 test('dynamic JSON plans expose the image and hook presence without shell commands', async t => {
   const f = fixture(t);
   let output = '';
-  t.mock.method(process.stdout, 'write', (chunk: string) => {
-    output += chunk;
-    return true;
-  });
+  const writeStdout = process.stdout.write.bind(process.stdout);
+  t.mock.method(
+    process.stdout,
+    'write',
+    (...args: Parameters<typeof process.stdout.write>) => {
+      const [chunk] = args;
+      // Node's isolated test runner sends binary reports through stdout.
+      if (typeof chunk !== 'string') return writeStdout(...args);
+      output += chunk;
+      return true;
+    }
+  );
   await planPushDynamic({ ...f.args, dryRun: true, json: true }, f.context, {
     detectOrphans: false,
   });
