@@ -1872,13 +1872,7 @@ async function main(): Promise<void> {
 
     for (const func of functionFiles) {
       totalArtifacts++;
-      if (
-        validateFunctionArtifact(
-          func.metadata,
-          func.tsFilePath,
-          cliArgs.skipInvalid
-        )
-      ) {
+      if (validateFunctionArtifact(func, cliArgs.skipInvalid)) {
         validFunctions++;
         totalValidated++;
       }

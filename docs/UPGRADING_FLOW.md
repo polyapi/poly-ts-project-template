@@ -120,6 +120,24 @@ yourself; upgrading does not commit, push, or deploy anything.
 
 ## Release notes requiring action
 
+### Always Active server functions
+
+Flow 1.6.0 supports `executionMode` and `continuousInvocation` in server
+function `polyConfig` for both `push` and `push-dynamic`. Existing functions
+with neither setting need no changes. Before using Always Active, select a
+workflow SDK that supports both deployment flags (verified in the `polyapi`
+0.28.7 candidate) and a gateway that supports continuous execution. Changing
+execution settings requires a super-admin deployer; the first continuous
+deployment requires an execution API key for the target environment.
+
+The initial Always Active gateway does not support in-place conversion of
+existing request functions. Preserve their **Run in Background** settings and
+do not delete them to attempt a conversion. Migration requires a separately
+verified procedure. New continuous functions must omit `containerConcurrency`
+and cannot use `serverSideAsync: true`. See
+[Always Active server functions](../cli/README.md#always-active-server-functions)
+for compatibility, configuration, and deployment verification requirements.
+
 ### Table data folder
 
 Flow 1.5.0 syncs the rows of Tabi tables from `artefacts/tabi/data/`; see

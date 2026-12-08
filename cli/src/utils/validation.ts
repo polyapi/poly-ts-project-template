@@ -6,6 +6,7 @@
 
 import type { TSchema } from '@sinclair/typebox';
 import { TypeCompiler } from '@sinclair/typebox/compiler';
+import type { FunctionFile } from '../types';
 import { describeJobIntervalProblem } from './jobInterval';
 import { chalk, createLogger, warningColor } from './logger';
 import {
@@ -229,20 +230,93 @@ export function validateWebhookArtifact(
 
 /**
  * Validate a function artifact (metadata)
+ * Deployment callers pass null when the server listing is unavailable and
+ * 'request' when a successful listing has no saved mode. Source-only callers
+ * omit the deployed mode.
  */
 export function validateFunctionArtifact(
-  data: unknown,
-  filePath?: string,
-  skipInvalid: boolean = false
+  { metadata, tsFilePath, type }: FunctionFile,
+  skipInvalid: boolean = false,
+  deployedExecutionMode?: unknown
 ): boolean {
-  const name = (data as any)?.name || 'unknown';
   return validateAndLog(
     FunctionArtifactSchema,
-    data,
-    name,
+    metadata,
+    metadata.name,
     'Function',
-    filePath,
-    skipInvalid
+    tsFilePath,
+    skipInvalid,
+    () => {
+      const { executionMode, continuousInvocation } = metadata;
+      const errors: ValidationError[] = [];
+      if (type === 'client') {
+        for (const [key, value] of Object.entries({
+          executionMode,
+          continuousInvocation,
+        })) {
+          if (value !== undefined) {
+            errors.push({ path: `/${key}`, message: `${key} is server-only.` });
+          }
+        }
+        return errors;
+      }
+      const effectiveMode = executionMode ?? deployedExecutionMode;
+      if (continuousInvocation === true && effectiveMode !== undefined) {
+        if (effectiveMode === 'request') {
+          errors.push({
+            path: '/continuousInvocation',
+            message:
+              'continuousInvocation: true requires continuous execution.',
+          });
+        } else if (effectiveMode !== 'continuous') {
+          errors.push({
+            path: '/executionMode',
+            message:
+              'Cannot verify the deployed execution mode for continuousInvocation: true. Retry when the server function list is available, or declare executionMode: continuous.',
+          });
+        }
+      }
+      const background = metadata.serverSideAsync === true;
+      const concurrency = metadata.containerConcurrency !== undefined;
+      if (effectiveMode === 'continuous' || continuousInvocation === true) {
+        if (background) {
+          errors.push({
+            path: '/serverSideAsync',
+            message: 'Continuous execution cannot use serverSideAsync: true.',
+          });
+        }
+        if (concurrency) {
+          errors.push({
+            path: '/containerConcurrency',
+            message:
+              'Continuous functions do not support containerConcurrency. Remove this setting from polyConfig.',
+          });
+        }
+      } else if (
+        continuousInvocation === false &&
+        effectiveMode !== undefined &&
+        effectiveMode !== 'request' &&
+        (background || concurrency)
+      ) {
+        errors.push({
+          path: '/executionMode',
+          message:
+            'Cannot verify the deployed execution mode for request-only settings with continuousInvocation: false. Retry when the server function list is available, or declare executionMode: request for a request-mode function.',
+        });
+      }
+      if (
+        continuousInvocation === true &&
+        metadata.visibility &&
+        metadata.visibility !== 'ENVIRONMENT'
+      ) {
+        errors.push({
+          path: '/visibility',
+          message:
+            'Callable continuous functions require ENVIRONMENT visibility.',
+        });
+      }
+      return errors;
+    }
   );
 }
 

@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import test, { type TestContext } from 'node:test';
+import { compileFunction } from 'node:vm';
 import createClient from 'openapi-fetch';
 import * as transpiler from 'polyapi/build/transpiler';
 import {
@@ -22,19 +23,31 @@ import {
 import type { paths } from '../sdk/schema';
 import { createSummary } from '../types/summary';
 import * as deploymentConfig from '../utils/deploymentConfig';
+import { logger } from '../utils/logger';
+import * as pushDiagnostics from '../utils/pushDiagnostics';
 import { getServerFunctionDeploymentPlan } from '../utils/serverFunctionDeployment';
+import {
+  ValidationFailedError,
+  validateFunctionArtifact,
+} from '../utils/validation';
 import * as functions from './functions';
 import { addFunction, findFunctionFiles, syncFunctions } from './functions';
 
 const functionId = '12345678-1234-1234-1234-123456789abc';
 const functionKey = 'example.database.adapter';
-const source = `export const polyConfig = {
-  name: 'adapter', context: 'example.database', description: 'Database adapter'
+const adapterSource = (settings = '') => `export const polyConfig = {
+  name: 'adapter', context: 'example.database', description: 'Database adapter',
+  ${settings}
 };
 export default async function adapter(): Promise<number> { return 1; }
 `;
+const source = adapterSource();
+const continuousSource = (callable: boolean) =>
+  adapterSource(
+    `executionMode: 'continuous', continuousInvocation: ${callable},`
+  );
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, localSource = source) {
   const root = realpathSync(
     mkdtempSync(path.join(tmpdir(), 'flow-deployment-'))
   );
@@ -51,7 +64,7 @@ function fixture(t: TestContext) {
     path.join(projectRoot, 'package.json'),
     JSON.stringify({ dependencies: { polyapi: '0.27.8' } })
   );
-  writeFileSync(path.join(serverDir, 'adapter.ts'), source);
+  writeFileSync(path.join(serverDir, 'adapter.ts'), localSource);
   process.chdir(projectRoot);
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('POLY_DEPLOY_') || key === 'POLYAPI_NAMESPACES')
@@ -91,6 +104,8 @@ function fixture(t: TestContext) {
     deployCode: 0,
     hookCode: 0,
     output: `Function ID: ${functionId}\n`,
+    ignoreExecutionSettings: false,
+    readbackStatus: 200,
   };
   t.mock.method(
     childProcess,
@@ -102,7 +117,21 @@ function fixture(t: TestContext) {
       child.stderr = new PassThrough();
       process.nextTick(() => {
         const hook = args[0] === '-c';
-        if (!hook) child.stdout?.emit('data', outcomes.output);
+        if (!hook) {
+          if (
+            outcomes.deployCode === 0 &&
+            outcomes.output.includes('Function ID:') &&
+            !outcomes.ignoreExecutionSettings
+          ) {
+            const modeIndex = args.indexOf('--execution-mode');
+            const invocationIndex = args.indexOf('--continuous-invocation');
+            if (modeIndex !== -1) remote.executionMode = args[modeIndex + 1];
+            if (invocationIndex !== -1)
+              remote.continuousInvocation =
+                args[invocationIndex + 1] === 'true';
+          }
+          child.stdout?.emit('data', outcomes.output);
+        }
         child.emit(
           'close',
           hook ? outcomes.hookCode : outcomes.deployCode,
@@ -117,22 +146,30 @@ function fixture(t: TestContext) {
     context: 'example.database',
     name: 'adapter',
     description: 'Database adapter',
-    code: source,
+    code: localSource,
     visibility: 'ENVIRONMENT',
     externalDependencies: {},
     image: 'db2-runtime:v1',
+    executionMode: undefined as string | undefined,
+    continuousInvocation: undefined as boolean | undefined,
   };
   let deployed = true;
+  const listStatus = { server: 200, client: 200 };
   const client = createClient<paths>({
     baseUrl: 'https://polyapi.test',
     fetch: async request => {
       assert.equal(request.method, 'GET');
       const pathname = new URL(request.url).pathname;
       if (pathname === '/functions/server')
-        return Response.json(deployed ? [remote] : []);
-      if (pathname === '/functions/client') return Response.json([]);
+        return Response.json(deployed ? [remote] : [], {
+          status: listStatus.server,
+        });
+      if (pathname === '/functions/client')
+        return Response.json([], { status: listStatus.client });
       if (pathname === `/functions/server/${functionId}`)
-        return Response.json(remote);
+        return Response.json(remote, {
+          status: calls.length ? outcomes.readbackStatus : 200,
+        });
       throw new Error(`Unexpected request: ${pathname}`);
     },
   });
@@ -169,6 +206,7 @@ function fixture(t: TestContext) {
     projectRoot,
     calls,
     outcomes,
+    listStatus,
     remote,
     client,
     args,
@@ -182,7 +220,7 @@ function fixture(t: TestContext) {
 
 test('server add forwards image and runs hook with verified connection and absolute ENVPATH', async t => {
   const f = fixture(t);
-  assert.equal(await addFunction(f.file), 'deployed');
+  assert.equal(await addFunction(f.client, f.file), 'deployed');
   assert.equal(f.calls.length, 2);
   const [deploy, hook] = f.calls;
   assert.equal(
@@ -201,7 +239,10 @@ test('server add forwards image and runs hook with verified connection and absol
 
 test('client add ignores image and script mappings', async t => {
   const f = fixture(t);
-  assert.equal(await addFunction({ ...f.file, type: 'client' }), 'deployed');
+  assert.equal(
+    await addFunction(f.client, { ...f.file, type: 'client' }),
+    'deployed'
+  );
   assert.equal(f.calls.length, 1);
   assert.ok(!f.calls[0].args.includes('--image'));
 });
@@ -210,25 +251,519 @@ test('deployments without hooks do not require a function ID in SDK output', asy
   const f = fixture(t);
   delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
   f.outcomes.output = 'Success\n';
-  assert.equal(await addFunction(f.file), 'deployed');
+  assert.equal(await addFunction(f.client, f.file), 'deployed');
   assert.equal(f.calls.length, 1);
+  assert.ok(!f.calls[0].args.includes('--execution-mode'));
+  assert.ok(!f.calls[0].args.includes('--continuous-invocation'));
+});
+
+test('normal push redeploys when only execution mode differs', async t => {
+  const f = fixture(t, continuousSource(false));
+  f.remote.image = 'db2-runtime:v2';
+  const previousLevel = logger.level;
+  logger.level = 'debug';
+  t.after(() => {
+    logger.level = previousLevel;
+  });
+  const messages: string[] = [];
+  t.mock.method(
+    pushDiagnostics,
+    'logPushDetail',
+    (_log: unknown, message: string) => {
+      messages.push(message);
+    }
+  );
+  const comparison = t.mock.method(pushDiagnostics, 'logPushComparison');
+  const run = async (dryRun: boolean) => {
+    const summary = createSummary().functions;
+    await syncFunctions(f.client, summary, [], false, false, {
+      detectOrphans: false,
+      dryRun,
+    });
+    return summary;
+  };
+
+  assert.equal((await run(true)).planned, 1);
+  assert.equal(f.calls.length, 0);
+  assert.ok(
+    messages.includes(
+      'Server function execution settings differ from the target.'
+    )
+  );
+  assert.equal(comparison.mock.callCount(), 0);
+  assert.equal((await run(false)).updated, 1);
+  const [deploy] = f.calls;
+  const firstFlag = deploy.args.indexOf('--server');
+  assert.deepEqual(deploy.args.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'continuous',
+    '--continuous-invocation',
+    'false',
+  ]);
+
+  f.remote.executionMode = 'continuous';
+  assert.equal((await run(true)).skipped, 1);
+  assert.ok(
+    messages.includes('Function payload and settings match the target.')
+  );
+  f.remote.continuousInvocation = true;
+  assert.equal((await run(true)).planned, 1);
+  assert.equal(
+    messages.filter(
+      message =>
+        message === 'Server function execution settings differ from the target.'
+    ).length,
+    3
+  );
+});
+
+test('explicit request settings match legacy readbacks without runtime fields', async t => {
+  const f = fixture(
+    t,
+    adapterSource("executionMode: 'request', continuousInvocation: false,")
+  );
+  f.remote.image = 'db2-runtime:v2';
+  const summary = createSummary().functions;
+  await syncFunctions(f.client, summary, [], false, false, {
+    detectOrphans: false,
+    dryRun: true,
+  });
+  assert.equal(summary.skipped, 1);
+  assert.equal(f.calls.length, 0);
+});
+
+test('both push modes reject incompatible request settings before deployment', async t => {
+  const cases: Array<{
+    name: string;
+    settings: string;
+    deployedMode?: string;
+    field?: string;
+    listFailure?: 'server' | 'client';
+  }> = [
+    {
+      name: 'explicit continuous mode with a numeric override',
+      settings: "executionMode: 'continuous', containerConcurrency: 4,",
+      deployedMode: undefined,
+    },
+    {
+      name: 'explicit continuous mode with a null override',
+      settings: "executionMode: 'continuous', containerConcurrency: null,",
+      deployedMode: undefined,
+    },
+    {
+      name: 'continuous mode inherited from the existing function',
+      settings: 'containerConcurrency: 4,',
+      deployedMode: 'continuous',
+    },
+    {
+      name: 'background execution with inherited continuous mode',
+      settings: 'continuousInvocation: false, serverSideAsync: true,',
+      deployedMode: 'continuous',
+      field: '/serverSideAsync',
+    },
+    {
+      name: 'client listing fails but the continuous server mode is known',
+      settings: 'continuousInvocation: false, containerConcurrency: null,',
+      deployedMode: 'continuous',
+      listFailure: 'client',
+    },
+    {
+      name: 'server listing fails and concurrency needs the deployed mode',
+      settings: 'continuousInvocation: false, containerConcurrency: null,',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      field: '/executionMode',
+    },
+    {
+      name: 'server listing fails and background execution needs the deployed mode',
+      settings: 'continuousInvocation: false, serverSideAsync: true,',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      field: '/executionMode',
+    },
+  ];
+
+  for (const {
+    name,
+    settings,
+    deployedMode,
+    field = '/containerConcurrency',
+    listFailure,
+  } of cases) {
+    await t.test(name, async t => {
+      const f = fixture(t, adapterSource(settings));
+      f.setDeployed(deployedMode !== undefined);
+      f.remote.executionMode = deployedMode;
+      if (listFailure) f.listStatus[listFailure] = 429;
+      const dynamicArgs: PushDynamicArgs = listFailure
+        ? { ...f.args, seedFrom: 'none', seeds: [functionKey] }
+        : f.args;
+      await assert.rejects(
+        syncFunctions(f.client, createSummary().functions, [], false, false, {
+          detectOrphans: false,
+        }),
+        (error: unknown) =>
+          error instanceof ValidationFailedError &&
+          error.errors.some(issue => issue.path === field)
+      );
+      assert.deepEqual(
+        await planPushDynamic(dynamicArgs, f.context, { detectOrphans: false }),
+        { kind: 'exit', exitCode: 1 }
+      );
+      assert.equal(f.calls.length, 0);
+    });
+  }
+});
+
+test('both pushes can plan request-only settings for an explicit request function when server listing fails', async t => {
+  const f = fixture(
+    t,
+    adapterSource(
+      "executionMode: 'request', continuousInvocation: false, containerConcurrency: null,"
+    )
+  );
+  f.listStatus.server = 429;
+  const summary = createSummary().functions;
+  await syncFunctions(f.client, summary, [], false, false, {
+    detectOrphans: false,
+    dryRun: true,
+  });
+  assert.equal(summary.planned, 1);
+
+  const plan = await planPushDynamic(
+    { ...f.args, dryRun: true, seedFrom: 'none', seeds: [functionKey] },
+    f.context,
+    { detectOrphans: false }
+  );
+  assert.equal(plan.kind, 'plan');
+  if (plan.kind === 'plan') assert.deepEqual(plan.plan.order, [functionKey]);
+  assert.equal(f.calls.length, 0);
+});
+
+test('both push modes require continuous execution for callable-only settings', async t => {
+  const cases: Array<{
+    name: string;
+    deployedMode?: string;
+    absent?: boolean;
+    listFailure?: 'server' | 'client';
+    explicitContinuous?: boolean;
+    invalidField?: string;
+  }> = [
+    {
+      name: 'existing request function',
+      deployedMode: 'request',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'existing function with legacy defaults',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'new function defaults to request',
+      absent: true,
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'request function even when the client list is unavailable',
+      deployedMode: 'request',
+      listFailure: 'client',
+      invalidField: '/continuousInvocation',
+    },
+    {
+      name: 'server list unavailable',
+      deployedMode: 'continuous',
+      listFailure: 'server',
+      invalidField: '/executionMode',
+    },
+    { name: 'inherited continuous mode', deployedMode: 'continuous' },
+    {
+      name: 'inherited continuous mode with unavailable client list',
+      deployedMode: 'continuous',
+      listFailure: 'client',
+    },
+    {
+      name: 'explicit continuous mode with unavailable server list',
+      listFailure: 'server',
+      explicitContinuous: true,
+    },
+  ];
+
+  for (const scenario of cases) {
+    await t.test(scenario.name, async t => {
+      const f = fixture(
+        t,
+        scenario.explicitContinuous
+          ? continuousSource(true)
+          : adapterSource('continuousInvocation: true,')
+      );
+      f.setDeployed(!scenario.absent);
+      f.remote.executionMode = scenario.deployedMode;
+      f.remote.image = 'db2-runtime:v2';
+      if (scenario.listFailure) f.listStatus[scenario.listFailure] = 429;
+      // Source-only validation cannot know whether the target is continuous.
+      assert.equal(validateFunctionArtifact(f.file), true);
+      const args: PushDynamicArgs = scenario.listFailure
+        ? { ...f.args, seedFrom: 'none', seeds: [functionKey] }
+        : f.args;
+      const sync = async (dryRun: boolean) => {
+        const summary = createSummary().functions;
+        await syncFunctions(f.client, summary, [], false, false, {
+          detectOrphans: false,
+          dryRun,
+        });
+        return summary;
+      };
+      if (scenario.invalidField) {
+        for (const dryRun of [true, false]) {
+          await assert.rejects(
+            sync(dryRun),
+            (error: unknown) =>
+              error instanceof ValidationFailedError &&
+              error.errors.some(issue => issue.path === scenario.invalidField)
+          );
+        }
+        assert.deepEqual(
+          await planPushDynamic(args, f.context, { detectOrphans: false }),
+          { kind: 'exit', exitCode: 1 }
+        );
+      } else {
+        assert.equal((await sync(true)).planned, 1);
+        const result = await planPushDynamic(args, f.context, {
+          detectOrphans: false,
+        });
+        if (result.kind !== 'plan') throw new Error('Expected plan');
+        assert.deepEqual(result.plan.order, [functionKey]);
+      }
+      assert.equal(f.calls.length, 0);
+    });
+  }
+});
+
+test('dynamic push binds the validated request mode in the SDK deployment', async t => {
+  const f = fixture(
+    t,
+    adapterSource('continuousInvocation: false, containerConcurrency: null,')
+  );
+  f.remote.executionMode = 'request';
+  const args: PushDynamicArgs = {
+    ...f.args,
+    seedFrom: 'none',
+    seeds: [functionKey],
+  };
+  const result = await planPushDynamic(args, f.context, {
+    detectOrphans: false,
+  });
+  if (result.kind !== 'plan') throw new Error('Expected plan');
+  assert.equal(
+    getServerFunctionDeploymentPlan(f.file).executionMode,
+    'request'
+  );
+
+  // The gateway rejects an explicit request deployment after the mode changes.
+  f.remote.executionMode = 'continuous';
+  f.outcomes.deployCode = 1;
+  f.outcomes.output =
+    'ERROR: Stop the continuous lifecycle before changing execution mode.';
+  const summary = createSummary().functions;
+  await executePushDynamicPlan(
+    result.plan,
+    args,
+    f.context,
+    summary,
+    [],
+    false
+  );
+  assert.equal(summary.failed, 1);
+  assert.equal(f.calls.length, 1);
+  const { args: sdkArgs } = f.calls[0];
+  const firstFlag = sdkArgs.indexOf('--server');
+  assert.deepEqual(sdkArgs.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'request',
+    '--continuous-invocation',
+    'false',
+  ]);
+});
+
+test('an SDK that rejects execution flags fails without a second deployment attempt', async t => {
+  const f = fixture(t, continuousSource(false));
+  f.outcomes.deployCode = 1;
+  f.outcomes.output =
+    'Unknown arguments: execution-mode, continuous-invocation';
+  assert.equal(await addFunction(f.client, f.file), 'failed');
+  assert.equal(f.calls.length, 1);
+});
+
+test('both pushes stop when the gateway does not persist Always Active settings', async t => {
+  for (const mode of ['normal', 'dynamic']) {
+    for (const hook of [true, false]) {
+      await t.test(
+        `${mode}, hook ${hook ? 'configured' : 'absent'}`,
+        async t => {
+          const f = fixture(t, continuousSource(false));
+          f.outcomes.ignoreExecutionSettings = true;
+          if (!hook) delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
+          const summary = createSummary().functions;
+          const push = async () => {
+            if (mode === 'normal') {
+              return syncFunctions(f.client, summary, [], false, false, {
+                detectOrphans: false,
+              });
+            }
+            const result = await planPushDynamic(f.args, f.context, {
+              detectOrphans: false,
+            });
+            if (result.kind !== 'plan') throw new Error('Expected plan');
+            return executePushDynamicPlan(
+              result.plan,
+              f.args,
+              f.context,
+              summary,
+              [],
+              false
+            );
+          };
+          await assert.rejects(push(), /could not verify execution settings/i);
+          assert.equal(summary.updated, 0);
+          assert.equal(summary.created, 0);
+          assert.equal(f.calls.length, 1);
+        }
+      );
+    }
+  }
+});
+
+test('execution verification stops on uncertain or mismatched readback before hooks', async t => {
+  const cases: Array<{
+    name: string;
+    configure: (f: ReturnType<typeof fixture>) => void;
+    reason: RegExp;
+  }> = [
+    {
+      name: 'missing SDK function ID',
+      configure: f => {
+        f.outcomes.output = 'Success\n';
+      },
+      reason: /did not return one valid Function ID/,
+    },
+    {
+      name: 'unavailable post-deploy details',
+      configure: f => {
+        f.outcomes.readbackStatus = 503;
+      },
+      reason: /details were unavailable/,
+    },
+    {
+      name: 'readback identity mismatch',
+      configure: f => {
+        f.remote.name = 'different';
+      },
+      reason: /identity did not match/,
+    },
+    {
+      name: 'continuous mode but invocation was not changed',
+      configure: f => {
+        f.remote.executionMode = 'continuous';
+        f.remote.continuousInvocation = true;
+        f.outcomes.ignoreExecutionSettings = true;
+      },
+      reason: /settings did not match/,
+    },
+    {
+      name: 'continuous mode but invocation is missing',
+      configure: f => {
+        f.remote.executionMode = 'continuous';
+        f.outcomes.ignoreExecutionSettings = true;
+      },
+      reason: /settings did not match/,
+    },
+  ];
+  for (const { name, configure, reason } of cases) {
+    await t.test(name, async t => {
+      const f = fixture(t, continuousSource(false));
+      configure(f);
+      await assert.rejects(addFunction(f.client, f.file), reason);
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});
+
+test('execution verification accepts legacy request defaults and verified inherited continuous mode', async t => {
+  await t.test('request defaults', async t => {
+    const f = fixture(
+      t,
+      adapterSource("executionMode: 'request', continuousInvocation: false,")
+    );
+    f.outcomes.ignoreExecutionSettings = true;
+    assert.equal(await addFunction(f.client, f.file), 'deployed');
+    assert.equal(f.calls.length, 2);
+  });
+  await t.test('callable inherited continuous mode', async t => {
+    const f = fixture(t, adapterSource('continuousInvocation: true,'));
+    f.remote.executionMode = 'continuous';
+    assert.equal(await addFunction(f.client, f.file), 'deployed');
+    assert.equal(f.calls.length, 2);
+    assert.ok(!f.calls[0].args.includes('--execution-mode'));
+  });
+});
+
+test('both push modes classify SDK failures before masking execution-key output', async t => {
+  for (const mode of ['normal', 'dynamic']) {
+    await t.test(mode, async t => {
+      const f = fixture(
+        t,
+        adapterSource(
+          "executionMode: 'continuous', continuousInvocation: false, executionApiKey: 'ERROR',"
+        )
+      );
+      delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
+      delete process.env.FLOW_EXECUTION_API_KEY;
+      // The SDK may emit a semantic validation error and return normally.
+      f.outcomes.deployCode = 0;
+      f.outcomes.output = 'ERROR: Invalid execution API key';
+      const summary = createSummary().functions;
+      if (mode === 'normal') {
+        await syncFunctions(f.client, summary, [], false, false, {
+          detectOrphans: false,
+        });
+      } else {
+        const result = await planPushDynamic(f.args, f.context, {
+          detectOrphans: false,
+        });
+        if (result.kind !== 'plan') throw new Error('Expected plan');
+        await executePushDynamicPlan(
+          result.plan,
+          f.args,
+          f.context,
+          summary,
+          [],
+          false
+        );
+      }
+      assert.equal(summary.failed, 1);
+      assert.equal(summary.updated, 0);
+      assert.equal(f.calls.length, 1);
+    });
+  }
 });
 
 test('failed deployments and missing IDs never run hooks; hook failures fail the operation', async t => {
   const f = fixture(t);
   f.outcomes.deployCode = 1;
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 1);
   f.outcomes.deployCode = 0;
   f.outcomes.output = 'ERROR: request failed with status code 400';
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 2);
   f.outcomes.output = 'Generated SDK\n';
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 3);
   f.outcomes.output = `Function ID: ${functionId}\n`;
   f.outcomes.hookCode = 7;
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 5);
 });
 
@@ -358,8 +893,46 @@ test('dynamic push stops subsequent functions after a hook fails', async t => {
   assert.equal(f.calls.length, 2);
 });
 
+test('dynamic push seeds invocation-only drift and deploys callable continuous functions', async t => {
+  const f = fixture(t, continuousSource(true));
+  f.remote.image = 'db2-runtime:v2';
+  f.remote.executionMode = 'continuous';
+  const result = await planPushDynamic(f.args, f.context, {
+    detectOrphans: false,
+  });
+  if (result.kind !== 'plan') throw new Error('Expected plan');
+  assert.deepEqual(result.plan.order, [functionKey]);
+  assert.match(result.plan.seeds[0].detail, /execution settings differ/);
+  const summary = createSummary().functions;
+  await executePushDynamicPlan(
+    result.plan,
+    f.args,
+    f.context,
+    summary,
+    [],
+    false
+  );
+  const { args } = f.calls[0];
+  const firstFlag = args.indexOf('--server');
+  assert.deepEqual(args.slice(firstFlag, firstFlag + 5), [
+    '--server',
+    '--execution-mode',
+    'continuous',
+    '--continuous-invocation',
+    'true',
+  ]);
+  assert.equal(summary.updated, 1);
+
+  f.remote.continuousInvocation = true;
+  const same = await planPushDynamic(f.args, f.context, {
+    detectOrphans: false,
+  });
+  if (same.kind !== 'plan') throw new Error('Expected plan');
+  assert.deepEqual(same.plan.order, []);
+});
+
 test('dynamic JSON plans expose the image and hook presence without shell commands', async t => {
-  const f = fixture(t);
+  const f = fixture(t, continuousSource(false));
   let output = '';
   const writeStdout = process.stdout.write.bind(process.stdout);
   t.mock.method(
@@ -380,6 +953,8 @@ test('dynamic JSON plans expose the image and hook presence without shell comman
   assert.deepEqual(plan.nodes[0].deployment, {
     image: 'db2-runtime:v2',
     postDeployScript: true,
+    executionMode: 'continuous',
+    continuousInvocation: false,
   });
   assert.ok(!output.includes('scripts/post.sh'));
   assert.equal(f.calls.length, 0);
@@ -416,6 +991,85 @@ test('specs-based dynamic detection redeploys configured images whose deployed v
     /cannot be verified from the specs cache/
   );
   assert.equal(f.calls.length, 0);
+});
+
+test('specs-based dynamic detection compares execution settings independently of source', async t => {
+  const localSource = continuousSource(false);
+  const f = fixture(t, localSource);
+  delete process.env.POLY_DEPLOY_SERVER_FUNCTION_IMAGES;
+  const polyDir = path.join(f.root, 'synthetic-sdk');
+  const libDir = path.join(polyDir, 'lib');
+  mkdirSync(libDir, { recursive: true });
+  writeFileSync(
+    path.join(libDir, '.flow-generate.json'),
+    JSON.stringify({
+      keyFingerprint: functions.fingerprintApiKey('synthetic-api-key'),
+    })
+  );
+  t.mock.method(functions, 'locatePolyDir', () => polyDir);
+  const plan = async (continuousInvocation: boolean) => {
+    writeFileSync(
+      path.join(libDir, 'specs.json'),
+      JSON.stringify([
+        {
+          type: 'serverFunction',
+          contextName: functionKey,
+          sourceCode: localSource,
+          executionMode: 'continuous',
+          continuousInvocation,
+        },
+      ])
+    );
+    const result = await planPushDynamic(
+      { ...f.args, seedFrom: 'specs', dryRun: true },
+      f.context,
+      { detectOrphans: false }
+    );
+    if (result.kind !== 'plan') throw new Error('Expected plan');
+    return result.plan;
+  };
+  assert.match((await plan(true)).seeds[0].detail, /execution settings differ/);
+  assert.deepEqual((await plan(false)).order, []);
+  assert.equal(f.calls.length, 0);
+});
+
+test('the workflow SDK compiles the attached lifecycle into the continuous wrapper', async t => {
+  const workflowRoot = path.resolve(__dirname, '../../../workflows');
+  const sdkModule = require.resolve('polyapi/build/transpiler', {
+    paths: [workflowRoot],
+  });
+  const sdk = require(sdkModule) as {
+    transpileFunction?: (file: string, name: string) => unknown;
+    functionDeployFields?: (
+      transpiled: unknown,
+      context: string
+    ) => { code: string };
+  };
+  if (!sdk.transpileFunction || !sdk.functionDeployFields) {
+    t.skip(
+      'Installed workflow SDK lacks the owning source deployment compiler'
+    );
+    return;
+  }
+  const cwd = process.cwd();
+  t.after(() => process.chdir(cwd));
+  process.chdir(workflowRoot);
+  const fixturePath = path.resolve(
+    __dirname,
+    '../../../cli/src/artefacts/fixtures/continuousWorker.ts'
+  );
+  const { code } = sdk.functionDeployFields(
+    sdk.transpileFunction(fixturePath, 'continuousWorker'),
+    'example.database'
+  );
+  const loadHandler = compileFunction(
+    `return async () => {\n${code}\nreturn continuousWorker;\n};`,
+    ['exports']
+  )({});
+  const handler = await loadHandler();
+  assert.equal(handler.length, 0);
+  await handler.continuous.start();
+  assert.deepEqual(await handler.continuous.stop(), { outcome: 'drained' });
 });
 
 test('malformed settings fail before HTTP or process execution and previews omit commands', async t => {
