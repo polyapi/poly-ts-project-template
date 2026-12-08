@@ -104,6 +104,8 @@ function fixture(t: TestContext, localSource = source) {
     deployCode: 0,
     hookCode: 0,
     output: `Function ID: ${functionId}\n`,
+    ignoreExecutionSettings: false,
+    readbackStatus: 200,
   };
   t.mock.method(
     childProcess,
@@ -115,7 +117,21 @@ function fixture(t: TestContext, localSource = source) {
       child.stderr = new PassThrough();
       process.nextTick(() => {
         const hook = args[0] === '-c';
-        if (!hook) child.stdout?.emit('data', outcomes.output);
+        if (!hook) {
+          if (
+            outcomes.deployCode === 0 &&
+            outcomes.output.includes('Function ID:') &&
+            !outcomes.ignoreExecutionSettings
+          ) {
+            const modeIndex = args.indexOf('--execution-mode');
+            const invocationIndex = args.indexOf('--continuous-invocation');
+            if (modeIndex !== -1) remote.executionMode = args[modeIndex + 1];
+            if (invocationIndex !== -1)
+              remote.continuousInvocation =
+                args[invocationIndex + 1] === 'true';
+          }
+          child.stdout?.emit('data', outcomes.output);
+        }
         child.emit(
           'close',
           hook ? outcomes.hookCode : outcomes.deployCode,
@@ -151,7 +167,9 @@ function fixture(t: TestContext, localSource = source) {
       if (pathname === '/functions/client')
         return Response.json([], { status: listStatus.client });
       if (pathname === `/functions/server/${functionId}`)
-        return Response.json(remote);
+        return Response.json(remote, {
+          status: calls.length ? outcomes.readbackStatus : 200,
+        });
       throw new Error(`Unexpected request: ${pathname}`);
     },
   });
@@ -202,7 +220,7 @@ function fixture(t: TestContext, localSource = source) {
 
 test('server add forwards image and runs hook with verified connection and absolute ENVPATH', async t => {
   const f = fixture(t);
-  assert.equal(await addFunction(f.file), 'deployed');
+  assert.equal(await addFunction(f.client, f.file), 'deployed');
   assert.equal(f.calls.length, 2);
   const [deploy, hook] = f.calls;
   assert.equal(
@@ -221,7 +239,10 @@ test('server add forwards image and runs hook with verified connection and absol
 
 test('client add ignores image and script mappings', async t => {
   const f = fixture(t);
-  assert.equal(await addFunction({ ...f.file, type: 'client' }), 'deployed');
+  assert.equal(
+    await addFunction(f.client, { ...f.file, type: 'client' }),
+    'deployed'
+  );
   assert.equal(f.calls.length, 1);
   assert.ok(!f.calls[0].args.includes('--image'));
 });
@@ -230,7 +251,7 @@ test('deployments without hooks do not require a function ID in SDK output', asy
   const f = fixture(t);
   delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
   f.outcomes.output = 'Success\n';
-  assert.equal(await addFunction(f.file), 'deployed');
+  assert.equal(await addFunction(f.client, f.file), 'deployed');
   assert.equal(f.calls.length, 1);
   assert.ok(!f.calls[0].args.includes('--execution-mode'));
   assert.ok(!f.calls[0].args.includes('--continuous-invocation'));
@@ -571,8 +592,121 @@ test('an SDK that rejects execution flags fails without a second deployment atte
   f.outcomes.deployCode = 1;
   f.outcomes.output =
     'Unknown arguments: execution-mode, continuous-invocation';
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 1);
+});
+
+test('both pushes stop when the gateway does not persist Always Active settings', async t => {
+  for (const mode of ['normal', 'dynamic']) {
+    for (const hook of [true, false]) {
+      await t.test(
+        `${mode}, hook ${hook ? 'configured' : 'absent'}`,
+        async t => {
+          const f = fixture(t, continuousSource(false));
+          f.outcomes.ignoreExecutionSettings = true;
+          if (!hook) delete process.env.POLY_DEPLOY_SERVER_FUNCTION_SCRIPT;
+          const summary = createSummary().functions;
+          const push = async () => {
+            if (mode === 'normal') {
+              return syncFunctions(f.client, summary, [], false, false, {
+                detectOrphans: false,
+              });
+            }
+            const result = await planPushDynamic(f.args, f.context, {
+              detectOrphans: false,
+            });
+            if (result.kind !== 'plan') throw new Error('Expected plan');
+            return executePushDynamicPlan(
+              result.plan,
+              f.args,
+              f.context,
+              summary,
+              [],
+              false
+            );
+          };
+          await assert.rejects(push(), /could not verify execution settings/i);
+          assert.equal(summary.updated, 0);
+          assert.equal(summary.created, 0);
+          assert.equal(f.calls.length, 1);
+        }
+      );
+    }
+  }
+});
+
+test('execution verification stops on uncertain or mismatched readback before hooks', async t => {
+  const cases: Array<{
+    name: string;
+    configure: (f: ReturnType<typeof fixture>) => void;
+    reason: RegExp;
+  }> = [
+    {
+      name: 'missing SDK function ID',
+      configure: f => {
+        f.outcomes.output = 'Success\n';
+      },
+      reason: /did not return one valid Function ID/,
+    },
+    {
+      name: 'unavailable post-deploy details',
+      configure: f => {
+        f.outcomes.readbackStatus = 503;
+      },
+      reason: /details were unavailable/,
+    },
+    {
+      name: 'readback identity mismatch',
+      configure: f => {
+        f.remote.name = 'different';
+      },
+      reason: /identity did not match/,
+    },
+    {
+      name: 'continuous mode but invocation was not changed',
+      configure: f => {
+        f.remote.executionMode = 'continuous';
+        f.remote.continuousInvocation = true;
+        f.outcomes.ignoreExecutionSettings = true;
+      },
+      reason: /settings did not match/,
+    },
+    {
+      name: 'continuous mode but invocation is missing',
+      configure: f => {
+        f.remote.executionMode = 'continuous';
+        f.outcomes.ignoreExecutionSettings = true;
+      },
+      reason: /settings did not match/,
+    },
+  ];
+  for (const { name, configure, reason } of cases) {
+    await t.test(name, async t => {
+      const f = fixture(t, continuousSource(false));
+      configure(f);
+      await assert.rejects(addFunction(f.client, f.file), reason);
+      assert.equal(f.calls.length, 1);
+    });
+  }
+});
+
+test('execution verification accepts legacy request defaults and verified inherited continuous mode', async t => {
+  await t.test('request defaults', async t => {
+    const f = fixture(
+      t,
+      adapterSource("executionMode: 'request', continuousInvocation: false,")
+    );
+    f.outcomes.ignoreExecutionSettings = true;
+    assert.equal(await addFunction(f.client, f.file), 'deployed');
+    assert.equal(f.calls.length, 2);
+  });
+  await t.test('callable inherited continuous mode', async t => {
+    const f = fixture(t, adapterSource('continuousInvocation: true,'));
+    f.remote.executionMode = 'continuous';
+    assert.equal(await addFunction(f.client, f.file), 'deployed');
+    assert.equal(f.calls.length, 2);
+    assert.ok(!f.calls[0].args.includes('--execution-mode'));
+  });
 });
 
 test('both push modes classify SDK failures before masking execution-key output', async t => {
@@ -618,18 +752,18 @@ test('both push modes classify SDK failures before masking execution-key output'
 test('failed deployments and missing IDs never run hooks; hook failures fail the operation', async t => {
   const f = fixture(t);
   f.outcomes.deployCode = 1;
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 1);
   f.outcomes.deployCode = 0;
   f.outcomes.output = 'ERROR: request failed with status code 400';
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 2);
   f.outcomes.output = 'Generated SDK\n';
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 3);
   f.outcomes.output = `Function ID: ${functionId}\n`;
   f.outcomes.hookCode = 7;
-  assert.equal(await addFunction(f.file), 'failed');
+  assert.equal(await addFunction(f.client, f.file), 'failed');
   assert.equal(f.calls.length, 5);
 });
 

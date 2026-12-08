@@ -1139,13 +1139,65 @@ export function readPolyGenerateProvenance(
   }
 }
 
+async function getExecutionVerificationFailure(
+  client: ReturnType<typeof createClient<paths>>,
+  func: FunctionFile,
+  functionId: string,
+  executionMode: FunctionFile['metadata']['executionMode']
+): Promise<string | undefined> {
+  const { name, context, continuousInvocation } = func.metadata;
+  try {
+    const { data, error } = await client.GET('/functions/server/{id}', {
+      params: { path: { id: functionId } },
+    });
+    if (error || !data) return 'Deployed function details were unavailable';
+    // Older generated API schemas lack these fields; read the gateway's
+    // actual response, without assuming that an accepted POST persisted them.
+    const details = data as {
+      id?: unknown;
+      name?: unknown;
+      context?: unknown;
+      executionMode?: unknown;
+      continuousInvocation?: unknown;
+    };
+    if (
+      details.id !== functionId ||
+      details.name !== name ||
+      details.context !== context
+    ) {
+      return 'Deployed function identity did not match';
+    }
+    const expectedMode =
+      executionMode ??
+      (continuousInvocation === true ? 'continuous' : undefined);
+    const actualMode = details.executionMode ?? 'request';
+    const actualInvocation =
+      details.continuousInvocation ??
+      (actualMode === 'request' ? false : undefined);
+    if (
+      (actualMode !== 'request' && actualMode !== 'continuous') ||
+      (actualMode === 'request' && actualInvocation === true) ||
+      (expectedMode !== undefined && expectedMode !== actualMode) ||
+      (continuousInvocation !== undefined &&
+        continuousInvocation !== actualInvocation)
+    ) {
+      return 'Persisted execution settings did not match the requested settings';
+    }
+    return undefined;
+  } catch {
+    return 'Deployed function details could not be read';
+  }
+}
+
 /**
  * Add or update a function using poly CLI
- * Returns: 'deployed' | 'failed'
+ * Returns: 'deployed' | 'failed'; rejects on unverifiable execution settings
+ * after an SDK success so neither push pipeline continues on uncertain state.
  * `flagExecutionApiKey` is the `--execution-api-key` value of `push-dynamic`;
  * precedence: production safeguard override > flag > polyConfig field.
  */
 export async function addFunction(
+  client: ReturnType<typeof createClient<paths>>,
   func: FunctionFile,
   flagExecutionApiKey?: string
 ): Promise<'deployed' | 'failed'> {
@@ -1158,7 +1210,7 @@ export async function addFunction(
         ),
       }
     : undefined;
-  return new Promise((resolve, _reject) => {
+  return new Promise((resolve, reject) => {
     const {
       name,
       context,
@@ -1179,6 +1231,9 @@ export async function addFunction(
 
     const isServerFunction = func.type === 'server';
     const isClientFunction = func.type === 'client';
+    const verifyExecutionSettings =
+      isServerFunction &&
+      (executionMode !== undefined || continuousInvocation !== undefined);
 
     const args = [
       'exec',
@@ -1256,8 +1311,7 @@ export async function addFunction(
       const cliFailure = extractCliFailure(output);
 
       if (
-        isServerFunction &&
-        (executionMode !== undefined || continuousInvocation !== undefined) &&
+        verifyExecutionSettings &&
         /unknown arguments?:[^\r\n]*(execution-?mode|continuous-?invocation)/i.test(
           output
         )
@@ -1271,15 +1325,40 @@ export async function addFunction(
       }
 
       if (code === 0 && !cliFailure) {
+        let functionId: string | undefined;
+        if (verifyExecutionSettings) {
+          let reason: string | undefined;
+          try {
+            functionId = parseDeployedFunctionId(stdout);
+          } catch {
+            reason = 'SDK did not return one valid Function ID';
+          }
+          if (functionId) {
+            reason = await getExecutionVerificationFailure(
+              client,
+              func,
+              functionId,
+              executionMode
+            );
+          }
+          if (reason) {
+            reject(
+              new Error(
+                `SDK reported success, but Flow could not verify execution settings for ${context}.${name}: ${reason}. Synchronization stopped before post-deploy hooks or further deployments. The remote function may have changed; verify gateway compatibility and reconcile it before retrying.`
+              )
+            );
+            return;
+          }
+        }
         if (deployment.script && hookEnv) {
           try {
-            const functionId = parseDeployedFunctionId(stdout);
+            const deployedId = functionId ?? parseDeployedFunctionId(stdout);
             const functionKey = `${context}.${name}`;
             log.info(`Running post-deploy script for ${functionKey}`);
             await runServerFunctionPostDeployScript({
               functionKey,
               command: deployment.script,
-              functionId,
+              functionId: deployedId,
               cwd: findWorkspaceRoot(getProjectRoot()),
               env: hookEnv,
             });
@@ -1621,7 +1700,7 @@ export async function syncFunctions(
       continue;
     }
 
-    let result = await addFunction(func);
+    let result = await addFunction(client, func);
     if (
       result === 'deployed' &&
       !(await applyServerFunctionSettings(

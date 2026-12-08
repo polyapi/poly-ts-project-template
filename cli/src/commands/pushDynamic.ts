@@ -1450,7 +1450,11 @@ export async function executePushDynamicPlan(
         );
       }
     }
-    let result = await addFunction(file, plan.flagExecutionApiKey);
+    let result = await addFunction(
+      context.client,
+      file,
+      plan.flagExecutionApiKey
+    );
     // serverSideAsync and containerConcurrency are not `poly function add`
     // options: apply the declared values with a PATCH after the deploy.
     if (

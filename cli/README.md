@@ -828,6 +828,11 @@ requires an execution API key for the target environment. For `push`, use an
 environment reference such as `executionApiKey: '{{SFX_EXECUTION_API_KEY}}'` in
 `polyConfig`. `push-dynamic` can also use `--execution-api-key` or
 `FLOW_EXECUTION_API_KEY`. Existing production overrides still take precedence.
+After the SDK reports success for declared execution settings, Flow reads the
+deployed function by ID and checks its persisted settings. Missing or mismatched
+readback stops synchronization before post-deploy hooks or further deployments.
+The remote function may already have changed; verify gateway compatibility and
+reconcile it before retrying. Flow does not automatically roll back the write.
 After deployment, verify the compiled JavaScript, current revision readiness,
 pod and restart state, and fresh revision-scoped startup logs. Check that the
 log window covers startup and read the continuous function status to confirm
