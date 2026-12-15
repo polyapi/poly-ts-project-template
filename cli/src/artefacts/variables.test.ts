@@ -186,6 +186,18 @@ for (const allow of [undefined, 'false', 'true']) {
 }
 
 for (const value of [undefined, null, '', {}, []]) {
+  test(`new OBSCURED variables send an empty object for ${JSON.stringify(value)}`, async t => {
+    const { writes, summary } = await sync(t, {
+      local: { value },
+      remote: null,
+    });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].method, 'POST');
+    assert.deepEqual(writes[0].body?.value, {});
+    assert.equal(summary.created, 1);
+    assert.equal(summary.failed, 0);
+  });
+
   test(`forced opted-in updates preserve empty values (${JSON.stringify(value)})`, async t => {
     const { writes, summary } = await sync(t, {
       local: { value },
@@ -193,10 +205,55 @@ for (const value of [undefined, null, '', {}, []]) {
       force: true,
     });
     assert.equal(writes.length, 1);
+    assert.equal(writes[0].method, 'PATCH');
     assert.equal('value' in (writes[0].body ?? {}), false);
     assert.equal(summary.updated, 1);
+    assert.equal(summary.failed, 0);
   });
 }
+
+test('dry runs plan empty OBSCURED creates without writing', async t => {
+  const { writes, summary } = await sync(t, {
+    local: { value: undefined },
+    remote: null,
+    dryRun: true,
+  });
+  assert.deepEqual(writes, []);
+  assert.equal(summary.planned, 1);
+  assert.equal(summary.created, 0);
+  assert.equal(summary.failed, 0);
+});
+
+for (const dryRun of [true, false]) {
+  test(`invalid create payloads fail before planning or writing (dryRun=${dryRun})`, async t => {
+    // The local artefact allows a null owner, but CreateVariableDto does not.
+    const { writes, summary } = await sync(t, {
+      local: { ownerUserId: null },
+      remote: null,
+      dryRun,
+    });
+    assert.deepEqual(writes, []);
+    assert.equal(summary.planned, 0);
+    assert.equal(summary.created, 0);
+    assert.equal(summary.failed, 1);
+  });
+}
+
+test('an empty OBSCURED update cannot delete and recreate a protected variable', async t => {
+  const { writes, summary } = await sync(t, {
+    local: { value: {} },
+    remote: { secrecy: 'PARTIAL' },
+    allowValueUpdate: 'true',
+    force: true,
+    rejectSecrecyChange: true,
+  });
+  assert.deepEqual(
+    writes.map(write => write.method),
+    ['PATCH']
+  );
+  assert.equal('value' in (writes[0].body ?? {}), false);
+  assert.equal(summary.failed, 1);
+});
 
 for (const value of [
   false,
@@ -204,18 +261,30 @@ for (const value of [
   ['configured'],
   { nested: '{{FLOW_TEST_VALUE}}' },
 ]) {
+  const expectedValue =
+    typeof value === 'object' && !Array.isArray(value)
+      ? { nested: replacement }
+      : value;
+
+  test(`new OBSCURED variables preserve non-empty values (${JSON.stringify(value)})`, async t => {
+    const { writes, summary } = await sync(t, {
+      local: { value },
+      remote: null,
+    });
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].method, 'POST');
+    assert.deepEqual(writes[0].body?.value, expectedValue);
+    assert.equal(summary.created, 1);
+    assert.equal(summary.failed, 0);
+  });
+
   test(`opted-in updates preserve non-empty value types (${JSON.stringify(value)})`, async t => {
     const { writes } = await sync(t, {
       local: { value },
       allowValueUpdate: 'true',
       force: true,
     });
-    assert.deepEqual(
-      writes[0].body?.value,
-      typeof value === 'object' && !Array.isArray(value)
-        ? { nested: replacement }
-        : value
-    );
+    assert.deepEqual(writes[0].body?.value, expectedValue);
   });
 }
 

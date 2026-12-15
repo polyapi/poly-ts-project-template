@@ -547,7 +547,8 @@ async function buildVariablePayload(
   }
 
   if (isObscured && isEmptyVariableValue(processedValue)) {
-    processedValue = undefined;
+    // Creates require a value. Updates omit empty values in buildVariableUpdatePayload.
+    processedValue = {};
   }
 
   return {
@@ -889,10 +890,6 @@ async function postVariable(
       }
     } else {
       logPushDetail(log, 'No matching variable exists in the target.');
-      if (dryRun) {
-        return 'created';
-      }
-
       if (
         !validateEndpointPayload(
           'CreateVariableDto',
@@ -905,6 +902,10 @@ async function postVariable(
         )
       ) {
         return 'failed';
+      }
+
+      if (dryRun) {
+        return 'created';
       }
 
       const createMetadata = buildVariableLogMetadata(payload);
