@@ -282,6 +282,14 @@ To reinstall a skill, delete its folder and run `update`. CRLF line endings and
 file browser metadata such as `.DS_Store` do not count as local edits.
 `--dry-run` prints the plan without changing files.
 
+Every `add` and `update`, including a dry run, ends by listing the skills of
+the recorded setups that the root `AGENTS.md` does not mention, each as a line
+to paste into that file. A skill counts as mentioned when the file names its
+folder, `.agents/skills/<skill>`, so naming a folder anywhere in the file also
+silences the entry for a skill you chose not to use. Flow only reads
+`AGENTS.md` and never changes it. Without a root `AGENTS.md`, Flow says the
+check was skipped.
+
 Projects whose skills were copied by an older kickstart or by hand can run
 `pnpm flow skills add typescript`. Folders identical to poly-skills are adopted
 without a prompt; differing folders are marked `!`.

@@ -84,14 +84,48 @@ This template does not include skills by default. Install them from
 Coding in TypeScript, and refresh them with `pnpm flow skills update`. Flow
 records the selection in `.agents/flow-skills.json`.
 
-The TypeScript setup covers these skill categories:
+Once the skills are installed, load a skill before the work it covers:
 
-- TypeScript coding conventions
-- PolyAPI SDK usage
-- Artefact layout and sync
-- PolyAPI runtime testing
-- Markdown documentation
-- Overview generation
+- `.agents/skills/coding-conventions/SKILL.md`: naming functions, contexts,
+  files, or workflow folders, and using `poly.*`, `vari.*`, and `schemas.*`.
+- `.agents/skills/coding-standards/SKILL.md`: typed, contract-driven code,
+  logging, and error handling.
+- `.agents/skills/artefacts-usage/SKILL.md`: creating or changing workflow
+  layout, JSON artefacts, or webhook-to-function and trigger wiring.
+- `.agents/skills/polyapi-sdk/SKILL.md`: SDK calls, generated types, function
+  deployment, Flow resource cleanup, or server-function logs.
+- `.agents/skills/polyapi-performance/SKILL.md`: choosing the function layout
+  for new or changed server functions, jobs, webhooks, triggers, or
+  subscriptions, and again before reporting the work complete. It writes its
+  outcome to `docs/reports/<timestamp>-performance-review.md`.
+- `.agents/skills/polyapi-runtime-testing/SKILL.md`: tests that invoke deployed
+  functions, verify server-function logs, or may mutate external systems.
+- `.agents/skills/api-function-training/SKILL.md`: training API Functions from
+  OpenAPI or Swagger, or diagnosing missing trained SDK paths.
+- `.agents/skills/polyapi-constructs/SKILL.md`: choosing between schemas,
+  webhooks, triggers, functions, jobs, vari, tabi, and Canopy.
+- `.agents/skills/polyapi-implementation-principles/SKILL.md`: planning or
+  reviewing changes to workflow architecture, SDK wiring, security boundaries,
+  or deployment readiness.
+- `.agents/skills/tabi/SKILL.md`: designing, querying, or maintaining Tabi
+  tables and their retention.
+- `.agents/skills/canopy-ui/SKILL.md`: writing or reviewing Canopy Application
+  JSON, or debugging its validation errors.
+- `.agents/skills/ai-functions/SKILL.md`: designing or changing AI Functions
+  and their Flow artefacts.
+- `.agents/skills/mcp-servers/SKILL.md`: exposing functions as MCP tools, or
+  changing Flow MCP server artefacts.
+- `.agents/skills/design-analysis/SKILL.md`: the user provides an architecture
+  image, screenshot, or design diagram.
+- `.agents/skills/generate-overview/SKILL.md`: a behaviour change needs a new or
+  refreshed same-folder `OVERVIEW.md`.
+- `.agents/skills/markdownlint-compliance/SKILL.md`: writing or editing
+  Markdown.
+- `.agents/skills/clean-code/SKILL.md`: general readability, naming, function
+  structure, and refactoring.
+
+`pnpm flow skills add` and `pnpm flow skills update` end by listing installed
+skills that this file does not mention, each as a line to paste here.
 
 ## Change Workflow
 
@@ -120,7 +154,8 @@ The TypeScript setup covers these skill categories:
   behaviour.
 - Do not add a new workflow without the aligned artefact set and tests.
 - Do not create ad hoc documentation files unless they are useful to maintain.
-  Same-folder `OVERVIEW.md` files are the default workflow documentation.
+  Same-folder `OVERVIEW.md` files are the default workflow documentation. The
+  performance review file that `polyapi-performance` requires is expected.
 - Call out documentation drift when skills or prose no longer match the
   checked-in implementation.
 

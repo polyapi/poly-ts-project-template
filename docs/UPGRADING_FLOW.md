@@ -120,6 +120,14 @@ yourself; upgrading does not commit, push, or deploy anything.
 
 ## Release notes requiring action
 
+### Skill entry points
+
+From Flow 1.7.0, `pnpm flow skills add` and `pnpm flow skills update` end by
+listing the installed skills that the root `AGENTS.md` does not mention, each
+as a line to paste into it. A project created before this release can see many
+lines on its first run; paste the ones you want agents to use. Flow never edits
+`AGENTS.md`. See [agent skills](../cli/README.md#agent-skills).
+
 ### Always Active server functions
 
 Flow 1.6.0 supports `executionMode` and `continuousInvocation` in server

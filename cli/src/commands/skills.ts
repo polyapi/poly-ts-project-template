@@ -8,6 +8,10 @@
  * skill are recorded in `.agents/flow-skills.json`. The digests separate
  * unmodified Flow-installed folders, which are refreshed, from local edits and
  * folders Flow did not install, which are replaced only after confirmation.
+ *
+ * Each run ends by listing the skills that the project's root AGENTS.md does
+ * not mention, so a newly added skill is not left without an entry point. That
+ * file is only read.
  */
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -23,6 +27,11 @@ export const SKILLS_SOURCE = 'https://github.com/polyapi/poly-skills';
 export const SKILLS_REF = 'main';
 export const SKILLS_DIRECTORY = '.agents/skills';
 export const SKILLS_LOCK_FILE = '.agents/flow-skills.json';
+/**
+ * The project's root instructions, which tell agents when to load a skill.
+ * Flow reads this file to report skills it does not mention; it never edits it.
+ */
+export const AGENTS_FILE = 'AGENTS.md';
 const LOCK_VERSION = 1;
 
 export interface SkillSetup {
@@ -143,6 +152,10 @@ const TAR_FILE_TYPES = new Set(['0', '7']);
 const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 const SKILL_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const DIGEST = /^[0-9a-f]{64}$/;
+/** YAML block text: `description: >` or `description: |`, with optional modifiers. */
+const BLOCK_SCALAR = /^[>|][+\-0-9]{0,2}$/;
+// biome-ignore lint/suspicious/noControlCharactersInRegex: removed from text shown in a terminal
+const CONTROL_CHARACTERS = /[\x00-\x1f\x7f]+/g;
 /** Created by file browsers; they do not make a skill locally modified. */
 const IGNORED_LOCAL_FILES = new Set(['.DS_Store', 'Thumbs.db', 'desktop.ini']);
 const CONFLICTS: PlanKind[] = ['modified', 'unmanaged'];
@@ -291,7 +304,11 @@ Options:
 
 Local edits are kept until poly-skills changes that skill. Delete a skill
 folder and run update to reinstall it. Skills that leave a setup are reported
-and left in place. No PolyAPI connection or environment file is used.`;
+and left in place. No PolyAPI connection or environment file is used.
+
+Both commands end by listing the skills that the root ${AGENTS_FILE} does not
+mention, each as a line to paste into it. A skill counts as mentioned when the
+file names its folder, ${SKILLS_DIRECTORY}/<skill>. Flow never edits ${AGENTS_FILE}.`;
 }
 
 function protectedName(name: string): boolean {
@@ -986,6 +1003,96 @@ function describe(item: PlannedSkill): string {
   }
 }
 
+/** The `description` from the skill's SKILL.md front matter, on one line. */
+export function skillDescription(skill: UpstreamSkill): string {
+  const entry = skill.files.find(file => file.path === 'SKILL.md');
+  if (!entry) return '';
+  const lines = entry.content.toString('utf8').split(/\r\n|\r|\n/);
+  if (lines[0].trimEnd() !== '---') return '';
+  let parts: string[] | null = null;
+  for (const line of lines.slice(1)) {
+    if (line.trimEnd() === '---') break;
+    if (parts === null) {
+      if (line.startsWith('description:'))
+        parts = [line.slice('description:'.length).trim()];
+    } else if (/^[ \t]/.test(line) || !line.trim()) {
+      // Indented lines continue the value, as plain or block text.
+      parts.push(line.trim());
+    } else break;
+  }
+  if (parts === null) return '';
+  if (BLOCK_SCALAR.test(parts[0])) parts = parts.slice(1);
+  let text = parts.filter(Boolean).join(' ');
+  const quote = text[0];
+  if (
+    text.length >= 2 &&
+    quote === text[text.length - 1] &&
+    (quote === "'" || quote === '"')
+  )
+    text =
+      quote === "'"
+        ? text.slice(1, -1).replace(/''/g, "'")
+        : text.slice(1, -1).replace(/\\"/g, '"');
+  // One printable line: the text is shown in a terminal and pasted into a file.
+  return text.replace(CONTROL_CHARACTERS, ' ').trim().split(/\s+/).join(' ');
+}
+
+/**
+ * Skills whose folder the root AGENTS.md never names.
+ *
+ * A skill counts as mentioned when the file refers to `skills/<name>`, as in
+ * `.agents/skills/<name>/SKILL.md`. Returns null when there is no readable
+ * AGENTS.md. The file is only read.
+ */
+export function unroutedSkills(
+  projectRoot: string,
+  desired: UpstreamSkill[]
+): UpstreamSkill[] | null {
+  let text: string;
+  try {
+    text = fs.readFileSync(path.join(projectRoot, AGENTS_FILE), 'utf8');
+  } catch {
+    return null;
+  }
+  const mentions = (name: string): boolean => {
+    const reference = `skills/${name}`;
+    for (
+      let at = text.indexOf(reference);
+      at !== -1;
+      at = text.indexOf(reference, at + 1)
+    ) {
+      // A longer name that starts the same way is another skill.
+      const rest = text.slice(at + reference.length);
+      if (!/^(?:[A-Za-z0-9_-]|\.[A-Za-z0-9_-])/.test(rest)) return true;
+    }
+    return false;
+  };
+  return desired.filter(skill => !mentions(skill.name));
+}
+
+/** Lists the skills AGENTS.md does not mention, each as a line to paste. */
+function reportUnroutedSkills(
+  runtime: SkillsRuntime,
+  desired: UpstreamSkill[]
+): void {
+  const unrouted = unroutedSkills(runtime.projectRoot, desired);
+  if (unrouted === null) {
+    runtime.print(
+      `No readable ${AGENTS_FILE} in the project root, so skill entry points were not checked.`
+    );
+    return;
+  }
+  if (!unrouted.length) return;
+  runtime.print(
+    `${AGENTS_FILE} has no entry point for ${unrouted.length} skill(s). Add a line for each, so agents know when to load it:`
+  );
+  for (const skill of unrouted) {
+    const entry = `- \`${SKILLS_DIRECTORY}/${skill.name}/SKILL.md\``;
+    const description = skillDescription(skill);
+    runtime.print(description ? `${entry}: ${description}` : entry);
+  }
+}
+
 export async function runSkills(
   args: SkillsArgs,
   runtime: SkillsRuntime
@@ -1040,6 +1147,7 @@ export async function runSkills(
 
   if (args.dryRun) {
     runtime.print('Dry run: no files were changed.');
+    reportUnroutedSkills(runtime, desired);
     return;
   }
 
@@ -1092,6 +1200,7 @@ export async function runSkills(
     runtime.print(
       `Recorded ${labels} in ${SKILLS_LOCK_FILE}. Commit it with ${SKILLS_DIRECTORY}/, and run flow skills update to refresh the skills.`
     );
+  reportUnroutedSkills(runtime, desired);
 }
 
 export function createSkillsRuntime(projectRoot: string): SkillsRuntime {

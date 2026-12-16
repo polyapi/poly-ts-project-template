@@ -14,6 +14,7 @@ The Coding in TypeScript setup covers skills for:
 - PolyAPI runtime testing
 - Markdown documentation
 - Overview generation
+- Performance and scaling
 
 Do not copy customer-specific or integration-specific skills into a generic
 template.

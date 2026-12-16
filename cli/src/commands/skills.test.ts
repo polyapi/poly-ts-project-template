@@ -600,6 +600,91 @@ test('dry run prints the plan without changing files', async t => {
   assert.equal(fs.existsSync(path.join(root, SKILLS_LOCK_FILE)), false);
 });
 
+test('lists the skills the root AGENTS.md does not mention', async t => {
+  const upstream = skillsRepository(t);
+  const root = project(t);
+  const agents = [
+    '# AGENTS.md',
+    '',
+    '- Use `.agents/skills/polyapi-sdk/SKILL.md` before writing code.',
+    '- Clean code lives in .agents/skills/clean-code.',
+    // A longer name and a bare name are not references to these skills.
+    '- See .agents/skills/polyapi-constructs-extra/ and markdownlint-compliance.',
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), agents);
+
+  let run = runtime(root);
+  for (const command of [
+    ['add', 'typescript', '--dry-run'],
+    ['add', 'typescript'],
+    ['update'],
+  ]) {
+    run = runtime(root);
+    await runSkills(args(upstream.root, command), run.runtime);
+    assert.deepEqual(run.output.slice(-3), [
+      'AGENTS.md has no entry point for 2 skill(s). Add a line for each, so agents know when to load it:',
+      '- `.agents/skills/markdownlint-compliance/SKILL.md`: Use for markdownlint-compliance.',
+      '- `.agents/skills/polyapi-constructs/SKILL.md`: Use for polyapi-constructs.',
+    ]);
+  }
+  assert.equal(read(root, 'AGENTS.md'), agents);
+
+  const pasted = run.output
+    .slice(-2)
+    .map(line => `${line}\n`)
+    .join('');
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), agents + pasted);
+  run = runtime(root);
+  await runSkills(args(upstream.root, ['update']), run.runtime);
+  assert.doesNotMatch(run.text(), /AGENTS\.md/);
+});
+
+test('entry points use the description however it is written', async t => {
+  const upstream = skillsRepository(t);
+  const root = project(t);
+  const described = (name: string, description: string) =>
+    `---\nname: ${name}\ndescription: ${description}\n---\n\n# ${name}\n`;
+  upstream.commit({
+    'general/skills/clean-code/SKILL.md': described(
+      'clean-code',
+      '>\n  Use BEFORE writing code,\n  and when reviewing it.'
+    ),
+    'general/skills/markdownlint-compliance/SKILL.md': described(
+      'markdownlint-compliance',
+      'Writes Markdown. Use when\n  editing docs.'
+    ),
+    'polyapi-common/skills/polyapi-constructs/SKILL.md': described(
+      'polyapi-constructs',
+      '"Use when choosing: a \\"construct\\"."'
+    ),
+    'polyapi-typescript/skills/polyapi-sdk/SKILL.md': '# No front matter\n',
+  });
+  fs.writeFileSync(path.join(root, 'AGENTS.md'), '# AGENTS.md\n');
+
+  const run = runtime(root);
+  await runSkills(args(upstream.root, ['add', 'typescript']), run.runtime);
+
+  assert.deepEqual(run.output.slice(-4), [
+    '- `.agents/skills/clean-code/SKILL.md`: Use BEFORE writing code, and when reviewing it.',
+    '- `.agents/skills/markdownlint-compliance/SKILL.md`: Writes Markdown. Use when editing docs.',
+    '- `.agents/skills/polyapi-constructs/SKILL.md`: Use when choosing: a "construct".',
+    '- `.agents/skills/polyapi-sdk/SKILL.md`',
+  ]);
+});
+
+test('entry points are not checked without a root AGENTS.md', async t => {
+  const upstream = skillsRepository(t);
+  const root = project(t);
+  const run = runtime(root);
+  await runSkills(args(upstream.root, ['add', 'typescript']), run.runtime);
+  assert.equal(
+    run.output[run.output.length - 1],
+    'No readable AGENTS.md in the project root, so skill entry points were not checked.'
+  );
+  assert.equal(fs.existsSync(path.join(root, 'AGENTS.md')), false);
+});
+
 test('fetch refuses links, protected files and missing packs', async t => {
   const linked = skillsRepository(t);
   fs.symlinkSync(
