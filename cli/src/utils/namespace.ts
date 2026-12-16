@@ -104,9 +104,11 @@ export function validateNamespace(
 }
 
 /**
- * Check whether a context string starts with any of the required namespaces.
- * Use this in place of `context?.startsWith(namespace)` for orphan-detection /
- * existing-resource scoping, since this project has more than one namespace.
+ * Check whether a context string is one of the required namespaces or is inside
+ * one, by the same rule as `validateNamespace`: "demo" owns "demo" and
+ * "demo.orders", but not "demoOther". Use this in place of
+ * `context?.startsWith(namespace)` for orphan-detection / existing-resource
+ * scoping, so a context that only shares a prefix is never treated as owned.
  */
 export function matchesAnyRequiredNamespace(
   context: string | null | undefined
@@ -116,7 +118,9 @@ export function matchesAnyRequiredNamespace(
   }
 
   const namespaces = getRequiredNamespaces();
-  return namespaces.some(namespace => context.startsWith(namespace));
+  return namespaces.some(
+    namespace => context === namespace || context.startsWith(`${namespace}.`)
+  );
 }
 
 /**

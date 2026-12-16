@@ -1130,6 +1130,9 @@ written.
 
 Flow reports remote resources that exist under the namespace but are not present
 locally. It does not delete them unless `--delete-orphans` is explicitly passed.
+A resource is under the namespace when its context is the namespace or starts
+with the namespace and a dot: `example` covers `example` and `example.orders`,
+not `exampleOther`.
 Table rows are not orphans; see `--prune-table-data` under
 [table data](#table-data).
 
