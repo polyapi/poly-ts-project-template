@@ -11,6 +11,7 @@ import path from 'node:path';
 import test from 'node:test';
 import {
   getServerFunctionDeployment,
+  getServerFunctionDeploymentMode,
   parseDeployedFunctionId,
   readServerFunctionDeploymentConfig,
   runServerFunctionPostDeployScript,
@@ -21,6 +22,41 @@ const server = {
   type: 'server' as const,
   metadata: { context: 'example.database', name: 'adapter' },
 };
+
+test('only pin a verified inherited mode for false with background or concurrency', () => {
+  const metadata = { ...server.metadata, description: '' };
+  const disabled = { ...metadata, continuousInvocation: false };
+  for (const mode of ['request', 'subprocess']) {
+    assert.equal(getServerFunctionDeploymentMode(disabled, mode), undefined);
+    assert.equal(
+      getServerFunctionDeploymentMode(
+        { ...metadata, serverSideAsync: true },
+        mode
+      ),
+      undefined
+    );
+    for (const settings of [
+      { serverSideAsync: true },
+      { containerConcurrency: 0 },
+      { containerConcurrency: null },
+    ]) {
+      assert.equal(
+        getServerFunctionDeploymentMode({ ...disabled, ...settings }, mode),
+        mode
+      );
+    }
+  }
+  for (const mode of [undefined, null, 'continuous', 'unknown']) {
+    assert.throws(
+      () =>
+        getServerFunctionDeploymentMode(
+          { ...disabled, containerConcurrency: null },
+          mode
+        ),
+      /Cannot verify/
+    );
+  }
+});
 
 test('maps exact function identities and preserves colons in images and commands', () => {
   const config = readServerFunctionDeploymentConfig({

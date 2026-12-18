@@ -782,7 +782,31 @@ from a JSON value, or an entry from an array, updates the deployed binding.
 
 ### Always Active server functions
 
-Declare execution settings in the server function's inline `polyConfig`:
+Flow 1.8.0 supports three execution modes in a server function's inline
+`polyConfig`. Both `push` and `push-dynamic` pass declared settings to
+`poly function add`. A change to either execution setting can trigger a code
+deployment even when the source matches.
+
+On a gateway with subprocess support, **omit `executionMode` to preserve the
+saved mode on update**. New standard Node functions default to `'request'`,
+which reuses the handler and module resources such as connection pools in the
+same process. Keep request-specific state local to each call. Explicit
+`'request'` asks the gateway to use that shared process even for a function
+previously isolated by the migration.
+
+For one process per invocation, use `'subprocess'`. This requires a JavaScript
+server function without Perch and needs no continuous lifecycle hooks.
+
+```ts
+export const polyConfig = {
+  name: 'processOrder',
+  context: 'example.orders',
+  executionMode: 'subprocess',
+};
+```
+
+Only `'continuous'` supports `continuousInvocation: true`. For an Always Active
+listener, use the following settings.
 
 ```ts
 export const polyConfig = {
@@ -803,36 +827,31 @@ execution requires the Node/Knative runtime and cannot use `serverSideAsync: tru
 Omit `containerConcurrency` from a continuous function's `polyConfig`.
 Flow rejects both numeric overrides and `null` before deploying.
 
-The initial Always Active gateway supports creating new continuous functions
-and redeploying existing continuous functions. It rejects in-place conversion
-of an existing request function to continuous execution. Do not change
-**Run in Background** (`serverSideAsync`) or delete an existing request function
-to attempt a conversion. Such a migration requires a separately verified
-gateway migration procedure.
+Omitting `continuousInvocation` preserves the saved value on update and
+defaults to `false` on creation. If you set it to `true` without a mode, Flow
+must verify that the existing function is continuous. With explicit `false`
+and either `serverSideAsync: true` or any `containerConcurrency` value
+(including `null`), Flow pins the verified request or subprocess mode in the
+plan and deployment to guard against concurrent changes. If Flow cannot
+verify the inherited mode, restore listing access or declare the intended mode.
 
-Both `push` and `push-dynamic` pass the declared settings to `poly function add`.
-Changing either setting can trigger a source redeploy even when the TypeScript
-matches. The gateway defaults new functions to `'request'` and `false` and
-preserves omitted fields on updates. If you set `continuousInvocation: true`
-without setting `executionMode`, the existing function must already be continuous
-and Flow must be able to verify its mode. Otherwise restore access to the
-server function list or explicitly declare `executionMode: 'continuous'`.
-If `continuousInvocation: false` is paired with request-only settings and Flow
-cannot verify the inherited mode, restore access to the server function list
-or declare `executionMode: 'request'` for a request-mode function. Flow passes
-the verified request mode explicitly when deploying this combination so a
-concurrent conversion to continuous mode causes the deploy to be rejected.
+Before using subprocess, verify the target gateway and its migration. The
+migration moves existing request-mode JavaScript server functions without
+Perch, including disabled ones, to subprocess to preserve isolation. Review
+explicit `'request'` declarations before pushing. Changing either setting
+from its saved or default value requires SuperAdmin. On this gateway an
+existing function must also be disabled for a change. The initial Always
+Active gateway rejected in-place request-to-continuous conversions. Flow
+never disables or recreates a function to change modes.
 
-The earliest verified SDK source carrying both CLI flags is the
-[`polyapi` 0.28.7 candidate](https://github.com/polyapi/polyapi-typescript/commit/26834f8f580ce1694e65fbc437ea1a339ad45207).
-Before deploying, select a published workflow SDK that includes this support.
-Its `poly function add --help` must list `--execution-mode` and
-`--continuous-invocation`. Flow reports an unsupported SDK when the CLI rejects
-these flags.
+Select a compatible workflow SDK separately. Check
+`pnpm workflows exec poly function add --help` for `--continuous-invocation`
+and `--execution-mode`. For subprocess, its choices must include
+`subprocess`. Older SDKs can recognize the flag but reject the choice.
+Flow does not retry with different settings.
 
-The target gateway must support Always Active, and a super-admin deployer is
-required to change the execution settings. The first continuous deployment also
-requires an execution API key for the target environment. For `push`, use an
+The first continuous deployment requires an execution API key for the
+target environment. For `push`, use an
 environment reference such as `executionApiKey: '{{SFX_EXECUTION_API_KEY}}'` in
 `polyConfig`. `push-dynamic` can also use `--execution-api-key` or
 `FLOW_EXECUTION_API_KEY`. Existing production overrides still take precedence.

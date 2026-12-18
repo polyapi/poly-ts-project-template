@@ -170,7 +170,11 @@ export const FunctionArtifactSchema = Type.Object(
     state: Type.Optional(State),
     logsEnabled: Type.Optional(Type.Boolean()),
     executionMode: Type.Optional(
-      Type.Union([Type.Literal('request'), Type.Literal('continuous')])
+      Type.Union([
+        Type.Literal('request'),
+        Type.Literal('subprocess'),
+        Type.Literal('continuous'),
+      ])
     ),
     continuousInvocation: Type.Optional(Type.Boolean()),
     serverSideAsync: Type.Optional(Type.Boolean()),

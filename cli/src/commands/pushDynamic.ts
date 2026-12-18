@@ -76,6 +76,7 @@ import { filterOrphansByContext } from '../utils/orphans';
 import { logPushDetail } from '../utils/pushDiagnostics';
 import {
   getServerFunctionDeployment,
+  getServerFunctionDeploymentMode,
   getServerFunctionDeploymentPlan,
   readServerFunctionDeploymentConfig,
 } from '../utils/serverFunctionDeployment';
@@ -634,6 +635,7 @@ export interface PushDynamicPlan {
   leaves: string[];
   mustLeaves: string[];
   filesByKey: Map<string, FunctionFile>;
+  deploymentModes: Map<string, FunctionFile['metadata']['executionMode']>;
   inventory: Map<string, RemoteFunctionInfo> | null;
   flagExecutionApiKey?: string;
   /** Functions compared with the target, found unchanged and left out of the deploy (summary "skipped"). */
@@ -984,6 +986,7 @@ export async function planPushDynamic(
   // deploy: the validation phase only saw the files under --paths/--types, but
   // the closure reaches beyond them. --skip-invalid does not apply here —
   // leaving one function out would deploy its callers on top of stale code.
+  const deploymentModes: PushDynamicPlan['deploymentModes'] = new Map();
   const invalid: string[] = [];
   for (const key of order) {
     const file = filesByKey.get(key);
@@ -996,6 +999,10 @@ export async function planPushDynamic(
         ? (deployed?.executionMode ?? 'request')
         : null;
       validateFunctionArtifact(file, false, deployedMode);
+      deploymentModes.set(
+        key,
+        getServerFunctionDeploymentMode(file.metadata, deployedMode)
+      );
       validateNamespace(file.metadata.context, 'Function', file.metadata.name);
     } catch (error) {
       logger.error(`  ${key}: ${(error as Error).message}`);
@@ -1098,7 +1105,10 @@ export async function planPushDynamic(
     logger.info(
       `  ${String(index + 1).padStart(3)}  ${typeLabel(node.type)}  ${key}  ${chalk.gray(reason)}  ${chalk.dim(relativeToWorkspace(context.workspaceRoot, file.tsFilePath))}`
     );
-    const deployment = getServerFunctionDeploymentPlan(file);
+    const deployment = getServerFunctionDeploymentPlan(
+      file,
+      deploymentModes.get(key)
+    );
     if (deployment.image) logger.info(`        image: ${deployment.image}`);
     if (deployment.executionMode !== undefined)
       logger.info(`        execution mode: ${deployment.executionMode}`);
@@ -1201,7 +1211,12 @@ export async function planPushDynamic(
           reason: node.reason,
           via: node.via,
           deploy: deploySet.has(node.key),
-          deployment: file ? getServerFunctionDeploymentPlan(file) : undefined,
+          deployment: file
+            ? getServerFunctionDeploymentPlan(
+                file,
+                deploymentModes.get(node.key)
+              )
+            : undefined,
           must: isMust(node.key),
           file: relativeToWorkspace(
             context.workspaceRoot,
@@ -1274,6 +1289,7 @@ export async function planPushDynamic(
       leaves,
       mustLeaves,
       filesByKey,
+      deploymentModes,
       inventory,
       flagExecutionApiKey,
       unchanged: unchanged.length,
@@ -1453,7 +1469,8 @@ export async function executePushDynamicPlan(
     let result = await addFunction(
       context.client,
       file,
-      plan.flagExecutionApiKey
+      plan.flagExecutionApiKey,
+      plan.deploymentModes.get(key)
     );
     // serverSideAsync and containerConcurrency are not `poly function add`
     // options: apply the declared values with a PATCH after the deploy.

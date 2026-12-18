@@ -418,11 +418,12 @@ export function hasServerFunctionExecutionDrift(
   const { executionMode, continuousInvocation } = func.metadata;
   // The gateway preserves omitted settings on update. Older readbacks may
   // omit the request-mode defaults, so only compare settings Flow manages.
+  const mode = deployed.executionMode ?? 'request';
+  const invocation =
+    deployed.continuousInvocation ?? (mode === 'request' ? false : undefined);
   return (
-    (executionMode !== undefined &&
-      executionMode !== (deployed.executionMode ?? 'request')) ||
-    (continuousInvocation !== undefined &&
-      continuousInvocation !== (deployed.continuousInvocation ?? false))
+    (executionMode !== undefined && executionMode !== mode) ||
+    (continuousInvocation !== undefined && continuousInvocation !== invocation)
   );
 }
 
@@ -825,7 +826,11 @@ function extractPolyConfigFromTs(
       case 'executionMode': {
         const value = getStringLiteralValue(property.initializer);
         metadata.executionMode =
-          value === 'request' || value === 'continuous' ? value : null;
+          value === 'request' ||
+          value === 'subprocess' ||
+          value === 'continuous'
+            ? value
+            : null;
         break;
       }
       case 'continuousInvocation': {
@@ -1175,8 +1180,10 @@ async function getExecutionVerificationFailure(
       details.continuousInvocation ??
       (actualMode === 'request' ? false : undefined);
     if (
-      (actualMode !== 'request' && actualMode !== 'continuous') ||
-      (actualMode === 'request' && actualInvocation === true) ||
+      (actualMode !== 'request' &&
+        actualMode !== 'subprocess' &&
+        actualMode !== 'continuous') ||
+      (actualMode !== 'continuous' && actualInvocation === true) ||
       (expectedMode !== undefined && expectedMode !== actualMode) ||
       (continuousInvocation !== undefined &&
         continuousInvocation !== actualInvocation)
@@ -1199,7 +1206,8 @@ async function getExecutionVerificationFailure(
 export async function addFunction(
   client: ReturnType<typeof createClient<paths>>,
   func: FunctionFile,
-  flagExecutionApiKey?: string
+  flagExecutionApiKey?: string,
+  executionMode = getServerFunctionDeploymentMode(func.metadata)
 ): Promise<'deployed' | 'failed'> {
   const deployment = getServerFunctionDeployment(func);
   const hookEnv = deployment.script
@@ -1222,7 +1230,6 @@ export async function addFunction(
       cachePolyLibrary,
       continuousInvocation,
     } = func.metadata;
-    const executionMode = getServerFunctionDeploymentMode(func.metadata);
     const executionApiKeyOverride = getProductionExecutionApiKeyOverride(
       getProjectRoot()
     );
@@ -1312,13 +1319,17 @@ export async function addFunction(
 
       if (
         verifyExecutionSettings &&
-        /unknown arguments?:[^\r\n]*(execution-?mode|continuous-?invocation)/i.test(
+        (/unknown arguments?:[^\r\n]*(execution-?mode|continuous-?invocation)/i.test(
           output
-        )
+        ) ||
+          (executionMode === 'subprocess' &&
+            /argument: execution-?mode, given: ["']?subprocess["']?, choices:/i.test(
+              output
+            )))
       ) {
         log.error(
           { name },
-          'The workflow TypeScript SDK does not support these server execution settings. Select an SDK with --execution-mode and --continuous-invocation.'
+          'The workflow TypeScript SDK does not support these server execution settings. Select an SDK whose function add --help lists --continuous-invocation and the requested --execution-mode choice, including subprocess when used.'
         );
         resolve('failed');
         return;
@@ -1674,8 +1685,12 @@ export async function syncFunctions(
       continue;
     }
 
+    const executionMode = getServerFunctionDeploymentMode(
+      func.metadata,
+      deployedMode
+    );
     if (options.dryRun) {
-      const deployment = getServerFunctionDeploymentPlan(func);
+      const deployment = getServerFunctionDeploymentPlan(func, executionMode);
       if (deployment.image) log.info(`    [PLAN] Image: ${deployment.image}`);
       if (deployment.executionMode !== undefined)
         log.info(`    [PLAN] Execution mode: ${deployment.executionMode}`);
@@ -1700,7 +1715,7 @@ export async function syncFunctions(
       continue;
     }
 
-    let result = await addFunction(client, func);
+    let result = await addFunction(client, func, undefined, executionMode);
     if (
       result === 'deployed' &&
       !(await applyServerFunctionSettings(

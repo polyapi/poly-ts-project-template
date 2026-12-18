@@ -71,7 +71,8 @@ export function getServerFunctionDeployment(
 }
 
 export function getServerFunctionDeploymentMode(
-  metadata: FunctionFile['metadata']
+  metadata: FunctionFile['metadata'],
+  deployedMode?: unknown
 ): FunctionFile['metadata']['executionMode'] {
   const {
     executionMode,
@@ -80,20 +81,26 @@ export function getServerFunctionDeploymentMode(
     containerConcurrency,
   } = metadata;
   if (
+    executionMode === undefined &&
     continuousInvocation === false &&
     (serverSideAsync === true || containerConcurrency !== undefined)
   ) {
-    // Validation allows this combination in request mode. Bind that mode in
-    // the SDK deploy so a concurrent conversion cannot inherit continuous mode.
-    return executionMode ?? 'request';
+    // Bind the validated mode so a concurrent conversion cannot silently
+    // turn a background or concurrency deployment into a continuous one.
+    if (deployedMode === 'request' || deployedMode === 'subprocess') {
+      return deployedMode;
+    }
+    throw new Error('Cannot verify the server function execution mode.');
   }
   return executionMode;
 }
 
 /** Plan output deliberately omits shell commands, which can contain credentials. */
-export function getServerFunctionDeploymentPlan(func: FunctionFile) {
+export function getServerFunctionDeploymentPlan(
+  func: FunctionFile,
+  executionMode = func.metadata.executionMode
+) {
   const { image, script } = getServerFunctionDeployment(func);
-  const executionMode = getServerFunctionDeploymentMode(func.metadata);
   const { continuousInvocation } = func.metadata;
   return {
     image,
