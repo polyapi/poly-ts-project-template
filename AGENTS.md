@@ -96,8 +96,11 @@ Once the skills are installed, load a skill before the work it covers:
   deployment, Flow resource cleanup, or server-function logs.
 - `.agents/skills/polyapi-performance/SKILL.md`: choosing the function layout
   for new or changed server functions, jobs, webhooks, triggers, or
-  subscriptions, and again before reporting the work complete. It writes its
-  outcome to `docs/reports/<timestamp>-performance-review.md`.
+  subscriptions, and again after each change, before reporting the work
+  complete. It checks the workflow that changed, end to end, and gives its
+  findings in the reply. It writes
+  `docs/reports/<timestamp>-performance-review.md` only when the user asks
+  for it.
 - `.agents/skills/polyapi-runtime-testing/SKILL.md`: tests that invoke deployed
   functions, verify server-function logs, or may mutate external systems.
 - `.agents/skills/api-function-training/SKILL.md`: training API Functions from
@@ -154,8 +157,9 @@ skills that this file does not mention, each as a line to paste here.
   behaviour.
 - Do not add a new workflow without the aligned artefact set and tests.
 - Do not create ad hoc documentation files unless they are useful to maintain.
-  Same-folder `OVERVIEW.md` files are the default workflow documentation. The
-  performance review file that `polyapi-performance` requires is expected.
+  Same-folder `OVERVIEW.md` files are the default workflow documentation. A
+  performance review file from `polyapi-performance` is written only when the
+  user asks for it.
 - Call out documentation drift when skills or prose no longer match the
   checked-in implementation.
 
