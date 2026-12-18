@@ -261,8 +261,10 @@ export function validateFunctionArtifact(
         return errors;
       }
       const effectiveMode = executionMode ?? deployedExecutionMode;
+      const ordinary =
+        effectiveMode === 'request' || effectiveMode === 'subprocess';
       if (continuousInvocation === true && effectiveMode !== undefined) {
-        if (effectiveMode === 'request') {
+        if (ordinary) {
           errors.push({
             path: '/continuousInvocation',
             message:
@@ -295,13 +297,13 @@ export function validateFunctionArtifact(
       } else if (
         continuousInvocation === false &&
         effectiveMode !== undefined &&
-        effectiveMode !== 'request' &&
+        !ordinary &&
         (background || concurrency)
       ) {
         errors.push({
           path: '/executionMode',
           message:
-            'Cannot verify the deployed execution mode for request-only settings with continuousInvocation: false. Retry when the server function list is available, or declare executionMode: request for a request-mode function.',
+            'Cannot verify the deployed execution mode for background or concurrency settings with continuousInvocation: false. Restore the server function list or explicitly declare the intended request or subprocess mode.',
         });
       }
       if (

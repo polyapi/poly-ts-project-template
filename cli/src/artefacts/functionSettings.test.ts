@@ -170,10 +170,37 @@ test('polyConfig preserves an explicit false for continuous invocation', t => {
   assert.deepEqual(getServerFunctionSettingsPatch(func, null), {});
 });
 
+test('subprocess is server-only and only ordinary settings go in the PATCH', t => {
+  fixture(t, {
+    localSource: source(
+      "executionMode: 'subprocess', continuousInvocation: false, serverSideAsync: true, containerConcurrency: 2,"
+    ),
+  });
+  const [func] = findFunctionFiles();
+  assert.equal(func.metadata.executionMode, 'subprocess');
+  assert.equal(func.metadata.continuousInvocation, false);
+  assert.equal(validateFunctionArtifact(func), true);
+  assert.deepEqual(getServerFunctionSettingsPatch(func, null), {
+    serverSideAsync: true,
+    containerConcurrency: 2,
+  });
+  assert.throws(
+    () => validateFunctionArtifact({ ...func, type: 'client' }),
+    (error: unknown) =>
+      error instanceof ValidationFailedError &&
+      error.errors.some(issue => issue.path === '/executionMode')
+  );
+});
+
 test('invalid execution settings fail function validation', async t => {
   const cases = [
     { settings: "executionMode: 'always',", field: 'executionMode' },
     { settings: 'executionMode,', field: 'executionMode' },
+    { settings: 'executionMode: getMode(),', field: 'executionMode' },
+    {
+      settings: "executionMode: 'subprocess', continuousInvocation: true,",
+      field: 'continuousInvocation',
+    },
     {
       settings: "continuousInvocation: 'false',",
       field: 'continuousInvocation',

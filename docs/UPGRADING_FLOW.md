@@ -130,19 +130,35 @@ lines on its first run; paste the ones you want agents to use. Flow never edits
 
 ### Always Active server functions
 
-Flow 1.6.0 supports `executionMode` and `continuousInvocation` in server
-function `polyConfig` for both `push` and `push-dynamic`. Existing functions
-with neither setting need no changes. Before using Always Active, select a
-workflow SDK that supports both deployment flags (verified in the `polyapi`
-0.28.7 candidate) and a gateway that supports continuous execution. Changing
-execution settings requires a super-admin deployer; the first continuous
-deployment requires an execution API key for the target environment.
+Flow 1.8.0 adds `executionMode: 'subprocess'` to the server settings introduced
+in 1.6.0 for `push` and `push-dynamic`. For a JavaScript server function
+without Perch, this runs each invocation in its own process without lifecycle
+hooks.
 
-The initial Always Active gateway does not support in-place conversion of
-existing request functions. Preserve their **Run in Background** settings and
-do not delete them to attempt a conversion. Migration requires a separately
-verified procedure. New continuous functions must omit `containerConcurrency`
-and cannot use `serverSideAsync: true`. See
+```ts
+export const polyConfig = {
+  name: 'processOrder',
+  context: 'example.orders',
+  executionMode: 'subprocess',
+};
+```
+
+Before rollout, verify the target gateway and its migration. The migration
+preserves isolation by moving existing request-mode JavaScript server functions
+without Perch to subprocess, including disabled functions. Omit the mode to
+keep the saved value on update. **Review explicit `'request'` settings**
+because they select shared execution, the default for new standard Node
+functions. Upgrading Flow leaves the workflow SDK unchanged. Check
+`pnpm workflows exec poly function add --help` for `--continuous-invocation`
+and the `subprocess` choice under `--execution-mode`.
+
+The initial Always Active gateway rejected in-place request-to-continuous
+conversion. On the subprocess-capable gateway, changing either execution
+setting from its saved or default value requires SuperAdmin, and existing
+functions must be disabled for changes. Do not delete functions to convert
+them. Only continuous functions support `continuousInvocation: true`. They
+require an execution API key on first deployment, must omit
+`containerConcurrency` and cannot use `serverSideAsync: true`. See
 [Always Active server functions](../cli/README.md#always-active-server-functions)
 for compatibility, configuration, and deployment verification requirements.
 
