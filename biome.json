@@ -15,7 +15,8 @@
       "**/*.json",
       "!cli/src/sdk/schema.d.ts",
       "!cli/schemas/openapi/**/*.json",
-      "!.agents/skills"
+      "!.agents/skills",
+      "!.flow/updates"
     ]
   },
   "json": {
